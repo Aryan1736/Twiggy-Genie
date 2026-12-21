@@ -1,11 +1,30 @@
-# Interface contracts — v0.1 proposed, not implemented
-Mandatory names and eval token response are fixed by brief; all other shapes below are proposed integration defaults. Codex owns schemas; human approves revisions; Antigravity consumes typed adapter. Freeze before live integration. Use Zod and exported TS types; MCP typed structuredContent plus compatible text content; validate both input and output. Never expose tokens in model context or traces.
+# Interface contracts
 
-## HTTP
-- GET /health: {status:"ok"}; readiness should detect DB failure without exposing internals.
-- POST /api/eval/token: exact profile and {token} contract in REQUIREMENTS. Budget optional for starter sample compatibility; validate if present. Fresh user each call. Rate limit without blocking legitimate eval runs.
-- POST /api/auth/signup, /login, /logout; GET /api/me; PATCH /api/me/profile. Same-origin session cookie for web. Proposed signup fields email,password,profile; login email,password. Never return password/hash.
-- GET /api/restaurants and /api/restaurants/:id/menu; GET /api/cart; PATCH /api/cart/items/:dishId; POST /api/cart/preview; GET /api/orders and /api/orders/:id. All protected. Any write shares domain rules; checkout only through consent-aware flow.
+The P1-B HTTP endpoints below have an implementation on `feat/backend-foundation`. Later interfaces remain provisional until owner review. The competition's evaluation token response and eight mandatory tool names are fixed. Never expose tokens in model context or traces.
+
+## P1-B HTTP
+
+| Endpoint | Request and response |
+|---|---|
+| `GET /health` | Public. Returns 200 with `{"status":"ok"}` when PostgreSQL can query the configured catalogue table. Returns 503 with `SERVICE_UNAVAILABLE` if the database or required schema is unavailable. |
+| `POST /api/eval/token` | Accepts exactly `{city,diet,allergens,budget?}`. Returns 200 with `{"token":"..."}`. Each request creates an isolated user and profile. Budget remains optional for compatibility with the supplied intents. |
+| `POST /api/auth/signup` | Accepts `{email,password,profile}`. Sets a server session cookie and returns 201 with an empty body. |
+| `POST /api/auth/login` | Accepts `{email,password}`. Sets a fresh session cookie and returns 204. Bad email/password combinations have the same 401 response. |
+| `POST /api/auth/logout` | Uses the presented session cookie. Deletes its session, clears the cookie and returns 204. |
+| `GET /api/me` | Returns `{id,kind,email?,profile}` for the credential's user. Kind is `account` or `evaluation`. |
+| `PATCH /api/me/profile` | Accepts a nonempty subset of signup profile fields and returns 200 with `{profile}`. Set address, coordinates or budget to JSON null to clear that value. Clearing coordinates uses the city point. Changing either city or address without coordinates resets the location to the city point. |
+| `GET /api/restaurants/:id/menu` | Returns `{restaurant,dishes}` for a matching-city open restaurant. Each dish uses the shared dish fields below. Applies persisted diet, listed allergens and the profile budget as a per-dish ceiling. No matches returns an empty array. Missing restaurant returns 404. A different city returns 422 `OUTSIDE_CITY` and a closed menu returns 409 `CLOSED`. |
+
+Signup profiles require city, diet and allergens. Budget, address and `coordinates:{lat,lng}` are optional. A budget is a nonnegative whole INR amount up to PostgreSQL's signed integer limit. Profile responses use the shared profile fields below and always include coordinates and their source (`provided` or `city_default`). Diet is `veg`, `jain`, `eggetarian` or `nonveg`. Input cities resolve case-insensitively to the six catalogue cities. Allergen aliases such as `peanuts` normalize to `peanut`. Unknown values and additional fields fail validation.
+
+Protected profile and menu routes accept a session cookie or `Authorization: Bearer <token>`. An explicit bearer takes precedence. Cookie browser writes, including signup, login and logout, require `X-Twiggy-CSRF: 1` and the configured exact origin if the request includes an Origin header. Use JSON for requests with bodies. Content type errors return 415 and body size violations return 413. Auth and evaluation throttles return 429 `RATE_LIMITED`. Duplicate registration returns 409 `REGISTRATION_FAILED` with a generic message. Input validation details contain field paths and issue codes. The restaurant response exposes `id,name,city,cuisine,rating,price_band,is_open`.
+
+P1 retains the existing budget behavior. The menu compares individual prices with the saved default budget. A profile edit can explicitly set or clear the saved budget. P2 will define the interaction between saved budgets and explicit request budgets and evaluate the authoritative cart total. The independent second-confirmation threshold remains strictly above ₹2,000. Any conversation-level budget increase contract still needs owner approval.
+
+Aryan accepted the duplicate-registration HTTP 409 temporarily for P1. The status can reveal registration state. Revisit signup behavior before public deployment.
+
+## Proposed later HTTP
+- GET /api/restaurants; GET /api/cart; PATCH /api/cart/items/:dishId; POST /api/cart/preview; GET /api/orders and /api/orders/:id. All protected. Any write shares domain rules; checkout only through consent-aware flow.
 - POST /api/chat: {conversation_id?,message}; SSE events below. GET /api/orders/:id/events: authenticated SSE with reconnect snapshot. Final route names subject to freeze.
 
 ## MCP /mcp

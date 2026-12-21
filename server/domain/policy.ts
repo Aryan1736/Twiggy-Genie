@@ -23,6 +23,9 @@ export function canonicalAllergen(value: string) {
   return aliases.get(key) ?? key;
 }
 const known = new Set(['peanut', 'tree_nut', 'shellfish', 'egg', 'dairy', 'soy', 'gluten']);
+export function isKnownAllergen(value: string) {
+  return known.has(value);
+}
 
 export function dietAllows(diet: Profile['diet'], dish: Dish) {
   switch (diet) {
@@ -43,7 +46,7 @@ export function blockReason(p: Profile, r: Restaurant, d: Dish, extraAllergens: 
   if (!Array.isArray(d.allergens) || !Array.isArray(p.allergens)) return 'ALLERGEN_UNKNOWN';
   const avoid = [...p.allergens, ...extraAllergens].map(canonicalAllergen);
   const listed = d.allergens.map(canonicalAllergen);
-  if ([...avoid, ...listed].some(a => !known.has(a))) return 'ALLERGEN_UNKNOWN';
+  if ([...avoid, ...listed].some(a => !isKnownAllergen(a))) return 'ALLERGEN_UNKNOWN';
   if (avoid.some(a => listed.includes(a))) return 'ALLERGEN_CONFLICT';
   return null;
 }

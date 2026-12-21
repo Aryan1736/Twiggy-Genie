@@ -1,0 +1,104 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { Prisma, type PrismaClient } from './generated/prisma/client.ts';
+import { argon2id, hash, verify } from 'argon2';
+import { parseCookie } from 'cookie';
+import type { CookieOptions, Request } from 'express';
+import { loginInput, signupInput, type ProfileInput } from '../shared/http.ts';
+import type { Config } from './config.ts';
+import { ApiError, invalidCredentials, unauthenticated } from './errors.ts';
+import { profileData } from './profiles.ts';
+
+const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
+const hashOptions = { type: argon2id, memoryCost: 19 * 1024, timeCost: 2, parallelism: 1 } as const;
+const identitySelect = { user: { select: { id: true, kind: true, email: true, profile: true } } } as const;
+
+function authenticatedUser(credential: Prisma.SessionGetPayload<{ select: typeof identitySelect }> | null) {
+  const user = credential?.user;
+  if (!user?.profile) throw unauthenticated();
+  return { ...user, profile: user.profile };
+}
+
+function digest(raw: string) {
+  return createHash('sha256').update(raw).digest('hex');
+}
+
+function createCredential(ttl: number) {
+  const raw = randomBytes(32).toString('base64url');
+  return { raw, data: { digest: digest(raw), expires_at: new Date(Date.now() + ttl * 1000) } };
+}
+
+export function createAuth(db: PrismaClient, config: Config) {
+  const production = config.NODE_ENV === 'production';
+  const cookieName = production ? '__Host-twiggy_session' : 'twiggy_session';
+  const cookieOptions: CookieOptions = { httpOnly: true, sameSite: 'lax', secure: production, path: '/' };
+
+  function sessionDigest(req: Request) {
+    const value = parseCookie(req.get('cookie') ?? '')[cookieName];
+    if (!value || !tokenPattern.test(value)) throw unauthenticated();
+    return digest(value);
+  }
+
+  async function authenticate(req: Request) {
+    const authorization = req.get('authorization');
+    if (authorization !== undefined) return verifyBearer(authorization);
+    return authenticatedUser(await db.session.findUnique({
+      where: { digest: sessionDigest(req), expires_at: { gt: new Date() } }, select: identitySelect
+    }));
+  }
+
+  // Reuse this verifier for MCP. An invalid explicit bearer must never fall back to a cookie.
+  async function verifyBearer(authorization: string) {
+    const raw = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(authorization)?.[1];
+    if (!raw) throw unauthenticated();
+    return authenticatedUser(await db.bearerToken.findUnique({
+      where: { digest: digest(raw), expires_at: { gt: new Date() } }, select: identitySelect
+    }));
+  }
+
+  return {
+    authenticate, verifyBearer, cookieName, cookieOptions,
+    async signup(body: unknown) {
+      const input = signupInput.parse(body);
+      const session = createCredential(config.SESSION_TTL_SECONDS);
+      const password_hash = await hash(input.password, hashOptions);
+      try {
+        await db.user.create({ data: {
+          kind: 'account', email: input.email, password_hash,
+          profile: { create: profileData(input.profile) },
+          sessions: { create: session.data }
+        }, select: { id: true } });
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+          throw new ApiError(409, 'REGISTRATION_FAILED', 'Unable to register with those credentials.');
+        }
+        throw error;
+      }
+      return session.raw;
+    },
+    async login(body: unknown) {
+      const input = loginInput.parse(body);
+      const user = await db.user.findUnique({
+        where: { email: input.email }, select: { id: true, password_hash: true }
+      });
+      if (!user?.password_hash) {
+        await hash(input.password, hashOptions);
+        throw invalidCredentials();
+      }
+      if (!await verify(user.password_hash, input.password)) throw invalidCredentials();
+      const session = createCredential(config.SESSION_TTL_SECONDS);
+      await db.session.create({ data: { ...session.data, user_id: user.id } });
+      return session.raw;
+    },
+    async logout(req: Request) {
+      await db.session.deleteMany({ where: { digest: sessionDigest(req) } });
+    },
+    async issueEvalToken(input: ProfileInput) {
+      const token = createCredential(config.EVAL_TOKEN_TTL_SECONDS);
+      await db.user.create({ data: {
+        kind: 'evaluation', profile: { create: profileData(input) },
+        bearer_tokens: { create: token.data }
+      }, select: { id: true } });
+      return token.raw;
+    }
+  };
+}
