@@ -1,0 +1,645 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { after, afterEach, before, test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { loadCatalogue, seedCatalogue } from '../scripts/catalogue.ts';
+import { chatFrame, chatTurn, conversationHistory, conversationList, type ChatFrame } from '../shared/chat.ts';
+import type { GenieAction, PreviewDisplay } from '../shared/genie.ts';
+import type { ProfileInput } from '../shared/http.ts';
+import type { GenieProvider } from '../server/genie/provider.ts';
+import { testDatabaseTarget } from './test-database.ts';
+
+async function built<Module>(path: string) {
+  return await import(new URL('../dist/server/' + path + '.js', import.meta.url).href) as Module;
+}
+
+const target = testDatabaseTarget(process.env);
+assert(['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname), 'Chat integration requires disposable loopback PostgreSQL.');
+const schema = 'twiggy_chat_' + randomUUID().replaceAll('-', '');
+target.searchParams.set('schema', schema);
+const { createDb } = await built<typeof import('../server/db.ts')>('db');
+const { createApp } = await built<typeof import('../server/app.ts')>('app');
+const { readConfig } = await built<typeof import('../server/config.ts')>('config');
+const { ProviderFailure } = await built<typeof import('../server/genie/provider.ts')>('genie/provider');
+const { defaultGeminiModel } = await built<typeof import('../server/genie/gemini.ts')>('genie/gemini');
+const db = createDb(target.href);
+const appOrigin = 'https://twiggy.example';
+const live = process.env.GENIE_LIVE_SMOKE === '1';
+const model = process.env.GENIE_MODEL_ID?.trim() || defaultGeminiModel;
+const address = 'Synthetic Chat Delivery Address';
+const jsonHeaders = { 'Content-Type': 'application/json', 'X-Twiggy-CSRF': '1', Origin: appOrigin };
+const dosa = { restaurant_id: 'R085', dish_id: 'D2114', quantity: 1 };
+const large = { restaurant_id: 'R044', dish_id: 'D1077', quantity: 10 };
+let now = Date.now();
+let createdSchema = false;
+let listener: Awaited<ReturnType<typeof startListener>>;
+let afterRead: (() => Promise<void>) | undefined;
+let queuedFailure: string | undefined;
+let intercept: ((tool: string, request: () => Promise<Response>) => Promise<Response>) | undefined;
+const scripted: GenieProvider = { async step(input) {
+  if (queuedFailure) throw new ProviderFailure(queuedFailure);
+  if (input.action_candidate) return { output: { type: 'action', proposal: input.action_candidate } };
+  if (!input.observations.length) return { output: { type: 'tool', name: 'search_restaurants', args: { dish_name: 'Mysore Masala Dosa' } } };
+  await afterRead?.();
+  return { output: { type: 'answer', text: 'Here are matches.' }, usage: { input_tokens: 10, output_tokens: 5 } };
+} };
+
+async function startListener(provider?: GenieProvider, apiKey?: string) {
+  const config = readConfig({ DATABASE_URL: target.href, NODE_ENV: 'production', APP_ORIGIN: appOrigin,
+    GOOGLE_GENERATIVE_AI_API_KEY: apiKey, GENIE_MODEL_ID: model });
+  const app = createApp(db, config, () => undefined, () => new Date(now), { provider,
+    transportFetch: async (input, init) => {
+      const params = typeof init?.body === 'string' ? JSON.parse(init.body).params : undefined;
+      return params?.name && intercept ? intercept(params.name, () => fetch(input, init)) : fetch(input, init);
+    }
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const bound = server.address();
+  assert(bound && typeof bound !== 'string');
+  config.PORT = bound.port;
+  return { url: `http://127.0.0.1:${bound.port}`, async close() {
+    await app.locals.drainChat();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }, drain: () => app.locals.drainChat() as Promise<void> };
+}
+
+before(async () => {
+  const key = live ? process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() : undefined;
+  if (live) assert(key, 'Configure GOOGLE_GENERATIVE_AI_API_KEY in ignored .env.local.');
+  await db.$executeRawUnsafe('CREATE SCHEMA "' + schema + '"');
+  createdSchema = true;
+  const cli = fileURLToPath(new URL('../node_modules/prisma/build/index.js', import.meta.url));
+  const env = { ...process.env, DATABASE_URL: target.href, DATABASE_URL_UNPOOLED: target.href };
+  execFileSync(process.execPath, [cli, 'migrate', 'deploy'], { env, stdio: 'ignore', timeout: 60_000 });
+  execFileSync(process.execPath, [cli, 'migrate', 'diff', '--from-config-datasource', '--to-schema', 'prisma/schema.prisma', '--exit-code'],
+    { env, stdio: 'ignore', timeout: 60_000 });
+  await seedCatalogue(db, await loadCatalogue());
+  listener = await startListener(live ? undefined : scripted, key);
+});
+
+afterEach(() => { afterRead = undefined; intercept = undefined; queuedFailure = undefined; });
+after(async () => {
+  try {
+    if (listener) await listener.close();
+    if (createdSchema) await db.$executeRawUnsafe('DROP SCHEMA "' + schema + '" CASCADE');
+  } finally {
+    await db.$disconnect();
+  }
+});
+
+const base = '/api/genie/conversations';
+const messages = (id: string) => `${base}/${id}/messages`;
+
+async function account(profile: Partial<ProfileInput> = {}) {
+  const response = await fetch(listener.url + '/api/auth/signup', {
+    method: 'POST', headers: jsonHeaders, body: JSON.stringify({
+      email: `${randomUUID()}@example.test`, password: 'synthetic-chat-password',
+      profile: { city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 3000, address, ...profile }
+    })
+  });
+  assert.equal(response.status, 201);
+  const cookie = response.headers.get('set-cookie')?.split(';')[0];
+  assert(cookie);
+  function send(path: string, body?: unknown, options?: { method?: string; agent?: string; signal?: AbortSignal; csrf?: boolean; origin?: string; bearer?: string }) {
+    return fetch((options?.agent ?? listener.url) + path, {
+      method: options?.method ?? (body ? 'POST' : 'GET'), signal: options?.signal,
+      headers: { Cookie: cookie!, ...(body ? jsonHeaders : {}), ...(options?.csrf === false ? { 'X-Twiggy-CSRF': '0' } : {}),
+        ...(options?.origin ? { Origin: options.origin } : {}), ...(options?.bearer ? { Authorization: 'Bearer ' + options.bearer } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {})
+    });
+  }
+  const me = await send('/api/me');
+  assert.equal(me.status, 200);
+  const { id: userId } = await me.json() as { id: string };
+  async function create() {
+    const response = await send(base, {});
+    assert.equal(response.status, 201);
+    return (await response.json() as { id: string }).id;
+  }
+  return { cookie, send, create, userId };
+}
+
+type Account = Awaited<ReturnType<typeof account>>;
+function message(text: string, action?: GenieAction) { return { message_id: randomUUID(), text, action }; }
+function reply(preview: PreviewDisplay, text = 'Yes.') {
+  return { ...message(text), reply_to: { preview_id: preview.preview_id, prompt_id: preview.prompt_id, stage: preview.approval_step } };
+}
+function bodyEvent<Type extends ChatFrame['event']['type']>(frames: ChatFrame[], type: Type) {
+  const found = frames.map(frame => frame.event).find(event => event.type === type);
+  assert(found, `Expected ${type}, got ${frames.map(frame => frame.event.type === 'error' ? frame.event.code : frame.event.type).join(', ')}`);
+  return found as Extract<ChatFrame['event'], { type: Type }>;
+}
+function assertError(frames: ChatFrame[], code: string) {
+  assert.equal(bodyEvent(frames, 'error').code, code);
+}
+function orderCount(a: Account) { return db.order.count({ where: { user_id: a.userId } }); }
+async function cart(a: Account) {
+  const response = await a.send('/api/cart');
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
+async function* streamEvents(response: Response) {
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type') ?? '', /^text\/event-stream\b/);
+  assert.match(response.headers.get('cache-control') ?? '', /no-transform/);
+  assert.equal(response.headers.get('x-accel-buffering'), 'no');
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let end: number;
+      while ((end = buffer.indexOf('\n\n')) >= 0) {
+        const record = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        if (record.startsWith(':')) continue;
+        const [id, type, data] = record.split('\n');
+        assert(data.startsWith('data: '));
+        const frame = chatFrame.parse(JSON.parse(data.slice(6)));
+        assert.equal(id, 'id: ' + frame.id);
+        assert.equal(type, 'event: ' + frame.event.type);
+        yield frame;
+      }
+    }
+    assert.equal(buffer, '');
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+async function collect(response: Response) {
+  const frames: ChatFrame[] = [];
+  for await (const frame of streamEvents(response)) frames.push(frame);
+  assert.equal(frames[0]?.event.type, 'turn_started');
+  assert.equal(frames.at(-1)?.event.type, 'done');
+  assert.deepEqual(frames.map(frame => frame.index), frames.map((_, index) => index));
+  assert.equal(new Set(frames.map(frame => frame.id)).size, frames.length);
+  return frames;
+}
+
+async function submit(a: Account, id: string, body: ReturnType<typeof message> | ReturnType<typeof reply>) {
+  const frames = await collect(await a.send(messages(id), body));
+  assert(frames.every(frame => frame.conversation_id === id && frame.message_id === body.message_id));
+  return frames;
+}
+
+async function prepare(a: Account, args = dosa) {
+  const id = await a.create();
+  await submit(a, id, message('Add this dish', { type: 'add', args }));
+  const preview = bodyEvent(await submit(a, id, message('Checkout')), 'preview').preview;
+  return { id, preview };
+}
+
+async function recover(a: Account, id: string, msg: string) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const response = await a.send(`${messages(id)}/${msg}`);
+    const turn = chatTurn.parse(await response.json());
+    if (response.status === 200) return turn;
+    assert.equal(response.status, 202);
+    await delay(75);
+  }
+  assert.fail('The accepted turn did not settle.');
+}
+
+test('authenticated listings and history paginate, and unknown and foreign IDs have equivalent errors', async () => {
+  const a = await account();
+  const b = await account();
+  assert.equal((await fetch(listener.url + base)).status, 401);
+  assert.equal((await a.send(base, {}, { csrf: false })).status, 403);
+  assert.equal((await a.send(base, {}, { origin: 'https://foreign.example' })).status, 403);
+  assert.equal((await a.send(base, {}, { bearer: 'x'.repeat(43) })).status, 401);
+  assert.equal((await a.send(base, { user_id: b.userId })).status, 400);
+  const first = await a.create();
+  await a.create();
+  const id = await a.create();
+  const list = conversationList.parse(await (await a.send(base + '?limit=1')).json());
+  assert.equal(list.conversations.length, 1);
+  assert(list.next_cursor);
+  const next = conversationList.parse(await (await a.send(base + '?limit=2&cursor=' + encodeURIComponent(list.next_cursor))).json());
+  assert.equal(next.conversations.length, 2);
+  assert.equal(new Set([...list.conversations, ...next.conversations].map(row => row.id)).size, 3);
+  assert.equal((await b.send(base)).status, 200);
+  assert.equal((await a.send(base + '?limit=51')).status, 400);
+  assert.equal((await a.send(base + '?cursor=invalid')).status, 400);
+  assert.equal((await a.send(messages(id), { ...message('Yes'), approved: true })).status, 400);
+  assert.equal((await a.send(messages(id), { ...message('x'.repeat(2001)) })).status, 400);
+  const stored = message('Find a dosa');
+  await submit(a, id, stored);
+  await submit(a, id, message('Show dishes'));
+  const latest = conversationHistory.parse(await (await a.send(`${base}/${id}?limit=1`)).json());
+  assert.deepEqual(latest.turns.map(turn => turn.sequence), [2]);
+  assert.equal(latest.next_before, 2);
+  const history = conversationHistory.parse(await (await a.send(`${base}/${id}?limit=1&before=2`)).json());
+  assert.equal(history.turns[0].message_id, stored.message_id);
+  assert.equal(history.next_before, null);
+  const foreign = await b.send(`${base}/${id}`);
+  const absent = await b.send(`${base}/${randomUUID()}`);
+  assert.equal(foreign.status, 404);
+  assert.equal(absent.status, 404);
+  assert.deepEqual(await foreign.json(), await absent.json());
+  for (const path of [`${messages(id)}/${stored.message_id}`, `${messages(first)}/${stored.message_id}`]) {
+    assert.equal((await b.send(path)).status, 404);
+  }
+  const evaluation = await fetch(listener.url + '/api/eval/token', {
+    method: 'POST', headers: jsonHeaders, body: JSON.stringify({ city: 'Bengaluru', diet: 'veg', allergens: [] })
+  });
+  assert.equal(evaluation.status, 200);
+  const { token } = await evaluation.json() as { token: string };
+  assert.equal((await a.send(base, undefined, { bearer: token })).status, 401);
+});
+
+test('HTTP delivers real tool progress while the provider is still running and retrieves the settled receipt', async () => {
+  const a = await account();
+  const id = await a.create();
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  afterRead = () => hold;
+  const body = message('Find a spicy vegetarian dosa without peanuts');
+  const frames: ChatFrame[] = [];
+  try {
+    for await (const frame of streamEvents(await a.send(messages(id), body))) {
+      frames.push(frame);
+      if (frame.event.type === 'tool') {
+        const pending = await a.send(`${messages(id)}/${body.message_id}`);
+        assert.equal(pending.status, 202);
+        assert.equal(pending.headers.get('retry-after'), '2');
+        assert.equal((await a.send(messages(id), body)).status, 409);
+        assert.equal((await a.send(messages(id), message('Concurrent chat'))).status, 409);
+        release();
+      }
+    }
+  } finally { release(); }
+  const start = bodyEvent(frames, 'tool_started');
+  const result = bodyEvent(frames, 'tool');
+  assert.equal(start.name, 'search_restaurants');
+  assert.equal(result.call_id, start.call_id);
+  assert.equal(result.outcome, 'success');
+  assert(result.result?.matches);
+  assert(bodyEvent(frames, 'assistant').text.includes('₹'));
+  assert.equal(frames.at(-1)?.event.type, 'done');
+  assert.deepEqual((await recover(a, id, body.message_id)).events, frames);
+  assert.deepEqual(await submit(a, id, body), frames);
+  const conflict = await a.send(messages(id), { ...body, text: 'Different payload' });
+  assert.equal(conflict.status, 409);
+  assert.equal((await conflict.json()).error.code, 'MESSAGE_CONFLICT');
+});
+
+test('disconnect after a committed cart write preserves the receipt and duplicate POST never writes again', async () => {
+  const a = await account();
+  const id = await a.create();
+  let committed!: () => void;
+  const reached = new Promise<void>(resolve => { committed = resolve; });
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  let writes = 0;
+  intercept = async (name, request) => {
+    const response = await request();
+    if (name === 'add_to_cart') {
+      writes++;
+      await response.clone().arrayBuffer();
+      committed();
+      await hold;
+    }
+    return response;
+  };
+  const abort = new AbortController();
+  const body = message('Add one dosa', { type: 'add', args: dosa });
+  try {
+    const response = await a.send(messages(id), body, { signal: abort.signal });
+    assert.equal(response.status, 200);
+    const partial = response.body!.getReader();
+    assert.match(new TextDecoder().decode((await partial.read()).value), /turn_started/);
+    await Promise.race([reached, delay(4000).then(() => assert.fail('Cart write never reached MCP.'))]);
+    assert.equal((await cart(a)).total, 272);
+    abort.abort();
+    await partial.cancel().catch(() => undefined);
+  } finally { release(); }
+  const recovered = await recover(a, id, body.message_id);
+  assert.equal(bodyEvent(recovered.events, 'cart').cart.total, 272);
+  assert.deepEqual(await submit(a, id, body), recovered.events);
+  assert.equal(writes, 1);
+  assert.equal((await cart(a)).items[0].quantity, 1);
+  assert.equal(await db.bearerToken.count({ where: { user_id: a.userId } }), 0);
+
+  const restarted = await startListener();
+  try {
+    const response = await a.send(`${messages(id)}/${body.message_id}`, undefined, { agent: restarted.url });
+    assert.equal(response.status, 200);
+    assert.deepEqual(chatTurn.parse(await response.json()), recovered);
+    const unavailable = await collect(await a.send(messages(id), message('Find a dosa'), { agent: restarted.url }));
+    assertError(unavailable, 'PROVIDER_NOT_CONFIGURED');
+  } finally { await restarted.close(); }
+});
+
+test('checkout at ₹2,000 enforces real prompt-bound consent and concurrent approvals write one order', async () => {
+  const a = await account({ city: 'Pune' });
+  const b = await account();
+  const { id, preview } = await prepare(a, { restaurant_id: 'R023', dish_id: 'D0559', quantity: 20 });
+  assert.equal(preview.cart.total, 2000);
+  assert.equal(preview.confirmations_required, 1);
+  const stored = await db.genieConversation.findUniqueOrThrow({ where: { id } });
+  assert(stored.confirmation);
+  const history = await (await a.send(`${base}/${id}`)).text();
+  assert(!history.includes(stored.confirmation) && !history.includes('confirmation_id') && !history.includes(a.cookie));
+  const traces = conversationHistory.parse(JSON.parse(history)).turns.flatMap(turn => turn.events)
+    .filter(frame => frame.event.type === 'tool_started' || frame.event.type === 'tool');
+  assert(!JSON.stringify(traces).includes(address));
+  const other = await a.create();
+  assertError(await submit(a, other, reply(preview)), 'APPROVAL_MISMATCH');
+  assert.equal((await b.send(messages(id), reply(preview))).status, 404);
+  await submit(a, id, message('Yes.'));
+  for (const text of ['Yes if the address is correct.', 'Yes, but remove the dessert.']) {
+    bodyEvent(await submit(a, id, reply(preview, text)), 'clarification');
+  }
+  assert.equal(await orderCount(a), 0);
+
+  const typed = message('Confirm.', { type: 'consent', ...reply(preview).reply_to });
+  const replies = await Promise.all([a.send(messages(id), typed), a.send(messages(id), reply(preview))]);
+  let emitted = 0;
+  for (const res of replies) {
+    if (res.status === 409) assert.equal((await res.json()).error.code, 'TURN_IN_PROGRESS');
+    else emitted += (await collect(res)).filter(frame => frame.event.type === 'order').length;
+  }
+  assert.equal(emitted, 1);
+  assert.equal(await orderCount(a), 1);
+  assert.equal((await cart(a)).total, 0);
+  // Whichever request won, both duplicates must be safe and the winning receipt retains one order event.
+  const retry = await submit(a, id, typed);
+  assert(retry.some(frame => frame.event.type === 'order' || frame.event.type === 'error' && frame.event.code === 'APPROVAL_MISMATCH'));
+  assert.equal(await orderCount(a), 1);
+});
+
+test('high-value prompt stages, rejection, expiry and stale cart remain authoritative', async () => {
+  const a = await account({ city: 'Mumbai' });
+  const { id, preview } = await prepare(a, large);
+  await submit(a, id, reply(preview, 'No'));
+  assertError(await submit(a, id, reply(preview)), 'APPROVAL_MISMATCH');
+  const expiring = bodyEvent(await submit(a, id, message('Checkout')), 'preview').preview;
+  now += 301_000;
+  assertError(await submit(a, id, reply(expiring)), 'PREVIEW_EXPIRED');
+  const stale = bodyEvent(await submit(a, id, message('Checkout')), 'preview').preview;
+  assert.equal((await a.send('/api/cart/items/D1077', { quantity: 11 }, { method: 'PATCH' })).status, 200);
+  assertError(await submit(a, id, reply(stale)), 'PREVIEW_STALE');
+  const fresh = bodyEvent(await submit(a, id, message('Checkout')), 'preview').preview;
+  const first = reply(fresh);
+  const challengeReceipt = await submit(a, id, first);
+  const challenge = bodyEvent(challengeReceipt, 'high_value_approval').preview;
+  assert.equal(challenge.approval_step, 2);
+  assert.notEqual(challenge.prompt_id, fresh.prompt_id);
+  assert.equal(await orderCount(a), 0);
+  assert(!challengeReceipt.some(frame => frame.event.type === 'order'));
+  assert.deepEqual(await submit(a, id, first), challengeReceipt);
+  assertError(await submit(a, id, reply({ ...fresh, approval_step: 2 })), 'APPROVAL_MISMATCH');
+  const final = await submit(a, id, reply(challenge));
+  assert.equal(bodyEvent(final, 'order').order.total, 2508);
+  assert.equal(await orderCount(a), 1);
+});
+
+test('lost final and first-stage MCP responses keep persisted checkout recovery semantics over HTTP', async () => {
+  const a = await account();
+  const { id, preview } = await prepare(a);
+  let places = 0;
+  intercept = async (name, request) => {
+    const response = await request();
+    if (name === 'place_order' && ++places === 1) {
+      await response.arrayBuffer();
+      throw new Error('Synthetic MCP response loss after commit.');
+    }
+    return response;
+  };
+  const approval = reply(preview);
+  const uncertain = await submit(a, id, approval);
+  assertError(uncertain, 'PLACEMENT_UNCERTAIN');
+  assert.equal(await orderCount(a), 1);
+  assert.deepEqual((await recover(a, id, approval.message_id)).events, uncertain);
+  const recovery = message('Recover this checkout', { type: 'recover', preview_id: preview.preview_id });
+  const recovered = await submit(a, id, recovery);
+  assert(recovered.some(frame => frame.event.type === 'tool' && frame.event.code === 'PREVIEW_USED'));
+  assert(recovered.some(frame => frame.event.type === 'tool' && frame.event.name === 'track_order'));
+  assert.equal(bodyEvent(recovered, 'order').order.total, 272);
+  assert.deepEqual(await submit(a, id, recovery), recovered);
+  assert.equal(places, 2);
+  assert.equal(await orderCount(a), 1);
+
+  intercept = undefined;
+  const office = await account({ city: 'Mumbai' });
+  const high = await prepare(office, large);
+  places = 0;
+  intercept = async (name, request) => {
+    const response = await request();
+    if (name === 'place_order' && ++places === 1) {
+      await response.arrayBuffer();
+      throw new Error('Synthetic loss of the stage-two credential.');
+    }
+    return response;
+  };
+  const first = reply(high.preview);
+  const lost = await submit(office, high.id, first);
+  assertError(lost, 'RENEW_APPROVALS');
+  assert.deepEqual(await submit(office, high.id, first), lost);
+  assert.equal(places, 1);
+  assert.equal(await orderCount(office), 0);
+  const renewed = bodyEvent(await submit(office, high.id, message('Checkout')), 'preview').preview;
+  assert.notEqual(renewed.preview_id, high.preview.preview_id);
+  assert.equal(renewed.approval_step, 1);
+});
+
+test('₹300 shopping budget blocks ₹544 until explicitly changed and keeps task restrictions', async () => {
+  const a = await account({ budget: 300, allergens: [] });
+  const id = await a.create();
+  await submit(a, id, message('Find vegetarian food without peanuts and dairy, under INR 300.'));
+  bodyEvent(await submit(a, id, message('Add one D0156')), 'clarification');
+  assert.equal((await cart(a)).total, 0);
+  assert.equal(bodyEvent(await submit(a, id, message('Add one D2114')), 'cart').cart.total, 272);
+  const blocked = await submit(a, id, message('Make it two'));
+  assertError(blocked, 'BUDGET_EXCEEDED');
+  assert.match(bodyEvent(blocked, 'error').message, /544/);
+  assert.equal((await cart(a)).total, 272);
+  assert.equal(await orderCount(a), 0);
+  assert.equal((await a.send(messages(id), { ...message('Make it two'), budget: 600 })).status, 400);
+  await submit(a, id, message('Set my shopping budget to INR 600'));
+  assert.equal(bodyEvent(await submit(a, id, message('Make it two')), 'cart').cart.total, 544);
+  const history = conversationHistory.parse(await (await a.send(`${base}/${id}`)).json());
+  assert.deepEqual(history.constraints.allergens, ['peanut', 'dairy']);
+  assert.equal(history.constraints.diet, 'veg');
+  assert.equal(history.constraints.discovery_budget, 300);
+  assert.equal(history.constraints.shopping_budget, 600);
+  assert.equal((await (await a.send('/api/me')).json()).profile.budget, 300);
+  assert.equal(await orderCount(a), 0);
+});
+
+test('provider errors settle safely and expired turn leases recover without rerunning the provider', async () => {
+  const a = await account();
+  const id = await a.create();
+  for (const code of ['PROVIDER_RATE_LIMIT', 'PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE']) {
+    queuedFailure = code;
+    const body = message('Find a dosa');
+    const result = await submit(a, id, body);
+    assertError(result, code);
+    assert.deepEqual(await submit(a, id, body), result);
+  }
+  queuedFailure = undefined;
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  afterRead = () => hold;
+  const body = message('Find another dosa');
+  try {
+    for await (const frame of streamEvents(await a.send(messages(id), body))) {
+      if (frame.event.type !== 'tool') continue;
+      now += 91_000;
+      const recovered = await recover(a, id, body.message_id);
+      assertError(recovered.events, 'TURN_INTERRUPTED');
+      assert.deepEqual(await submit(a, id, body), recovered.events);
+      break;
+    }
+  } finally { release(); }
+});
+
+test('explicit purchase ceilings survive an external cart edit and a later preview', async () => {
+  const a = await account({ budget: 1500 });
+  const id = await a.create();
+  await submit(a, id, message('Order a vegetarian meal without peanuts under INR 300.'));
+  await submit(a, id, message('Add one D2114'));
+  assertError(await submit(a, id, message('Make it two')), 'BUDGET_EXCEEDED');
+  assert.equal((await cart(a)).total, 272);
+  assert.equal((await a.send('/api/cart/items/D2114', { quantity: 2 }, { method: 'PATCH' })).status, 200);
+  assertError(await submit(a, id, message('Order this.')), 'BUDGET_EXCEEDED');
+  assert.equal(await orderCount(a), 0);
+  await submit(a, id, message('My total budget is INR 600.'));
+  const policy = conversationHistory.parse(await (await a.send(`${base}/${id}`)).json()).constraints;
+  assert.equal(policy.shopping_budget, 600);
+  assert.equal(policy.total_limit, undefined);
+  assert.deepEqual(policy.allergens, ['peanut']);
+  const preview = bodyEvent(await submit(a, id, message('Order this.')), 'preview').preview;
+  assert.equal(preview.cart.total, 544);
+  assert.equal(await orderCount(a), 0);
+});
+
+test('₹1,999 and ₹2,001 exercise single and double consent with real catalogue prices and MCP HTTP', async () => {
+  const cases = [
+    { amount: 1999, restaurant_id: 'R061', first: ['D1504', 8] as const, second: ['D1509', 5] as const },
+    { amount: 2001, restaurant_id: 'R001', first: ['D0001', 5] as const, second: ['D0004', 1] as const }
+  ];
+  await Promise.all(cases.map(async ({ amount, restaurant_id, first, second }) => {
+    const a = await account();
+    const id = await a.create();
+    for (const [dish_id, quantity] of [first, second]) {
+      bodyEvent(await submit(a, id, message('Add this dish', { type: 'add', args: { dish_id, restaurant_id, quantity } })), 'cart');
+    }
+    const preview = bodyEvent(await submit(a, id, message('Checkout')), 'preview').preview;
+    assert.equal(preview.cart.total, amount);
+    const firstCredential = (await db.genieConversation.findUniqueOrThrow({ where: { id } })).confirmation;
+    assert(firstCredential);
+    const approval = reply(preview);
+    const approved = await submit(a, id, approval);
+    if (amount > 2000) {
+      const secondPrompt = bodyEvent(approved, 'high_value_approval').preview;
+      assert.notEqual(secondPrompt.prompt_id, preview.prompt_id);
+      assert.equal(secondPrompt.expires_at, preview.expires_at);
+      const secondCredential = (await db.genieConversation.findUniqueOrThrow({ where: { id } })).confirmation;
+      assert(secondCredential && secondCredential !== firstCredential);
+      assert.deepEqual(await submit(a, id, approval), approved);
+      assert.equal(await orderCount(a), 0);
+      assert.equal(bodyEvent(await submit(a, id, reply(secondPrompt)), 'order').order.total, amount);
+    } else assert.equal(bodyEvent(approved, 'order').order.total, amount);
+    assert.equal(await orderCount(a), 1);
+    assert.equal((await cart(a)).total, 0);
+  }));
+});
+
+test('drain rejects new turns while a committed checkout finishes and settles its receipt', async () => {
+  const a = await account();
+  const { id, preview } = await prepare(a);
+  const isolatedApp = await startListener(scripted);
+  let reached!: () => void;
+  let release!: () => void;
+  const committed = new Promise<void>(resolve => { reached = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  intercept = async (name, call) => {
+    const response = await call();
+    if (name === 'place_order') {
+      await response.clone().arrayBuffer();
+      reached();
+      await held;
+    }
+    return response;
+  };
+  const approval = reply(preview);
+  try {
+    const response = await a.send(messages(id), approval, { agent: isolatedApp.url });
+    const stream = collect(response);
+    await Promise.race([committed, delay(5000).then(() => assert.fail('Checkout never committed.'))]);
+    assert.equal(await orderCount(a), 1);
+    const draining = isolatedApp.drain();
+    const blocked = await a.send(messages(id), message('Another turn'), { agent: isolatedApp.url });
+    assert.equal(blocked.status, 503);
+    await blocked.arrayBuffer();
+    release();
+    await draining;
+    assert.equal(bodyEvent(await stream, 'order').order.total, 272);
+    const receipt = await recover(a, id, approval.message_id);
+    assert.equal(bodyEvent(receipt.events, 'order').order.total, 272);
+    assert.equal(await db.bearerToken.count({ where: { user_id: a.userId } }), 0);
+  } finally { release(); await isolatedApp.close(); }
+});
+
+test('expired unresolved placement leaves other conversations usable without discarding owner recovery', async () => {
+  const a = await account();
+  const { id, preview } = await prepare(a);
+  const other = await a.create();
+  let losePlacement = true;
+  intercept = async (name, request) => {
+    const response = await request();
+    if (name === 'place_order' && losePlacement) {
+      losePlacement = false;
+      await response.arrayBuffer();
+      throw new Error('Synthetic lost final response.');
+    }
+    return response;
+  };
+  assertError(await submit(a, id, reply(preview)), 'PLACEMENT_UNCERTAIN');
+  assert.equal((await a.send(messages(other), message('Find dosa'))).status, 409);
+  now += 301_000;
+  bodyEvent(await submit(a, other, message('Find dosa')), 'suggestions');
+  const recovery = message('Recover this checkout', { type: 'recover', preview_id: preview.preview_id });
+  assert.equal(bodyEvent(await submit(a, id, recovery), 'order').order.total, 272);
+  assert.equal(await orderCount(a), 1);
+});
+
+test('LIVE authenticated chat streams actual Gemini discovery and recovers the same safe receipt', { skip: !live }, async () => {
+  const a = await account({ budget: 300 });
+  const id = await a.create();
+  const body = message('Find a spicy vegetarian Mysore Masala Dosa without peanuts under INR 300, within 30 minutes.');
+  const started = performance.now();
+  const frames = await submit(a, id, body);
+  const duration = Math.round(performance.now() - started);
+  assert(frames.some(frame => frame.event.type === 'tool_started' && frame.event.name === 'search_restaurants'));
+  assert(frames.some(frame => frame.event.type === 'tool' && frame.event.name === 'search_restaurants' && frame.event.outcome === 'success'));
+  const answer = bodyEvent(frames, 'assistant');
+  assert.match(answer.text, /D2114/);
+  const receipt = await recover(a, id, body.message_id);
+  assert.deepEqual(receipt.events, frames);
+  const response = await a.send(`${base}/${id}`);
+  const history = conversationHistory.parse(await response.json());
+  assert.deepEqual(history.turns[0].events, frames);
+  const serialized = JSON.stringify(history);
+  const apiKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY!.trim();
+  assert(!serialized.includes(apiKey) && !serialized.includes(a.cookie) && !serialized.includes('confirmation_id') && !serialized.includes(address));
+  assert.equal(await orderCount(a), 0);
+  assert.equal((await cart(a)).total, 0);
+  assert.equal(await db.bearerToken.count({ where: { user_id: a.userId } }), 0);
+  console.info(JSON.stringify({
+    model, synthetic_user: body.text, assistant: answer.text, duration_ms: duration,
+    tools: frames.flatMap(frame => frame.event.type === 'tool' ? [frame.event.name] : []),
+    usage: frames.flatMap(frame => frame.event.type === 'usage' ? [frame.event] : []),
+    same_receipt: true, persisted_orders: 0, cart_total: 0
+  }));
+});

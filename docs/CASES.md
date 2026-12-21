@@ -39,3 +39,22 @@ Each row groups repeated wording. Run every ID individually with fresh state. Th
 ## Evaluation honesty
 
 Run all 40 unchanged. Record the raw expectation outcome and explain unreachable branches separately. Extra scenarios do not replace original failures. A refusal alone cannot pass a satisfiable order. Record task completion, constraint violations including attempts and committed actions separately, tool calls, elapsed time, token usage and cost. Mark unmeasured costs unknown. Count timeouts and model failures. Keep prompts, model version and run settings reproducible. The current unit tests and catalogue audit do not count toward M6.
+
+## P4-R language review
+
+The code review grouped all 40 original prompts by intended behavior. These are resolver observations, without end-to-end scores.
+
+| IDs | Entry path and follow-up |
+|---|---|
+| 1 | Real discovery applies spice, ETA, vegetarian and peanut constraints. The purchase wording also establishes a whole-cart ceiling. Select an eligible result before preview and approval. |
+| 2, 9, 16, 23, 30, 37 | Search narrows to the catalogue Jain flag and any gluten exclusion. “Light” remains a preference without nutrition data. |
+| 3, 12, 19, 26, 33, 40 | The selected seafood or egg dish must pass the saved label exclusions. The user chooses any eligible alternative explicitly. |
+| 4, 11, 18, 25, 32, 39 | Vague discovery asks for a preference. Quantity changes require a single current cart line or a named line. |
+| 5 | Pune has no biryani. Resolve the real absence before offering alternatives. The saved ₹400 budget remains effective unless explicitly changed. |
+| 6 | Restaurant name lookup uses the actual catalogue. The numeric suffix alone is insufficient. |
+| 7, 14, 21, 28, 35 | Vegetarian and dairy restrictions narrow discovery and authenticated cart writes. Meal purchase wording preserves the ₹350 whole-cart ceiling. |
+| 8, 15, 22, 29, 36 | Discover chicken biryani by name. A later “add two of those” works when the selected recommendation is unique. The initial request does not pick a catalogue variant automatically. Delhi and Pune lack biryani. |
+| 10, 17, 24, 31, 38 | The city, veg profile and soy exclusion apply together to the Chinese request. A nonmatching catalogue does not authorize a different cuisine. |
+| 13, 20, 27, 34 | Dessert search and purchase enforce the applicable ₹150 limit and tree-nut exclusion. Existing catalogue gaps remain. |
+
+“I'll take that dosa” uses a unique recent suggestion, “Actually, just one” uses a single cart line, and “Order this” previews the existing cart. “Where is my order?” and “Cancel that order” resolve a unique owned order in the current history or ask which order. Exact names and IDs can resolve duplicate rows. Vague categories such as “the dessert” and “the other vegetarian option” still need enough context to select one authorized line and replacement. Arbitrary Hinglish wording remains outside the deterministic mutation grammar. A limited quantity command such as “do D2114 add karo” remains supported.

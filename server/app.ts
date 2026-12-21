@@ -14,6 +14,8 @@ import { systemClock, type Clock } from './commerce/lifecycle.ts';
 import { cancelOrder, trackOrder } from './commerce/orders.ts';
 import type { Config } from './config.ts';
 import { ApiError, errorHandler } from './errors.ts';
+import { createChatApi } from './genie/chat.ts';
+import { createGenie } from './genie/service.ts';
 import { createTools } from './mcp/tools.ts';
 import { authenticateMcp, handleMcp } from './mcp/transport.ts';
 import { profileDto, updateProfile } from './profiles.ts';
@@ -30,7 +32,8 @@ function limitRequests(limit: number) {
   });
 }
 
-export function createApp(db: PrismaClient, config: Config, log = console.info, clock: Clock = systemClock) {
+export function createApp(db: PrismaClient, config: Config, log = console.info, clock: Clock = systemClock,
+  genieOptions: Parameters<typeof createGenie>[2] = {}) {
   const app = express();
   const auth = createAuth(db, config);
 
@@ -54,7 +57,9 @@ export function createApp(db: PrismaClient, config: Config, log = console.info, 
   const loginLimit = limitRequests(20);
   const evalLimit = limitRequests(config.EVAL_RATE_LIMIT);
   const mcpHosts = [new URL(config.APP_ORIGIN).hostname];
-  if (config.NODE_ENV !== 'production') mcpHosts.push('localhost', '127.0.0.1', '[::1]');
+  const loopbackHosts = ['localhost', '127.0.0.1', '[::1]'];
+  const publicMcpHost = hostHeaderValidation(mcpHosts);
+  const localMcpHost = hostHeaderValidation([...mcpHosts, ...loopbackHosts]);
 
   function protectBrowserWrite(req: Request, _res: Response, next: NextFunction) {
     const origin = req.get('origin');
@@ -101,8 +106,20 @@ export function createApp(db: PrismaClient, config: Config, log = console.info, 
     const token = await auth.issueEvalToken(evalInput.parse(req.body));
     res.json({ token });
   });
+  const chat = createChatApi(createGenie(db, config, { clock, ...genieOptions }), protectBrowserWrite, jsonOnly, json);
+  app.locals.drainChat = chat.drain;
+  app.use('/api/genie', limitRequests(240), chat.router);
   app.route('/mcp')
-    .all(limitRequests(1200), hostHeaderValidation(mcpHosts), authenticateMcp(auth.verifyBearer, config.APP_ORIGIN))
+    .all(limitRequests(1200), (req, res, next) => {
+      const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
+      if (config.NODE_ENV !== 'production') return localMcpHost(req, res, next);
+      const hostname = URL.parse('http://' + req.headers.host)?.hostname;
+      if (local && hostname && loopbackHosts.includes(hostname) && !mcpHosts.includes(hostname)) {
+        res.locals.accountMcpOnly = true;
+        return localMcpHost(req, res, next);
+      }
+      return publicMcpHost(req, res, next);
+    }, authenticateMcp(auth.verifyBearer, config.APP_ORIGIN))
     .post(jsonOnly, json, handleMcp(createTools(db, clock)))
     .all((_req, res) => { res.set('Allow', 'POST').status(405).end(); });
   app.get('/api/me', async (req, res) => {

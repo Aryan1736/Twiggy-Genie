@@ -61,6 +61,54 @@ model User {
   cart          Cart?
   confirmations CheckoutConfirmation[]
   orders        Order[]
+  conversations GenieConversation[]
+}
+
+enum GenieCheckoutPhase {
+  NONE
+  AWAITING_FIRST
+  AWAITING_SECOND
+  PLACING_FIRST
+  PLACING_FINAL
+  COMPLETED
+  REJECTED
+  EXPIRED
+  INVALIDATED
+}
+
+model GenieConversation {
+  id              String   @id @default(uuid()) @db.Uuid
+  user_id         String   @db.Uuid
+  user            User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  updated_at      DateTime @updatedAt @db.Timestamptz(3)
+  constraints     Json     @default("{}")
+  clarification   String?
+  cart            Json?
+  phase           GenieCheckoutPhase @default(NONE)
+  preview         Json?
+  confirmation    String?
+  active_message  String?  @db.Uuid
+  active_until    DateTime? @db.Timestamptz(3)
+  turns           GenieTurn[]
+
+  @@unique([id, user_id])
+  @@index([user_id, updated_at])
+}
+
+model GenieTurn {
+  user_id         String   @db.Uuid
+  message_id      String   @db.Uuid
+  conversation_id String   @db.Uuid
+  conversation    GenieConversation @relation(fields: [conversation_id, user_id], references: [id, user_id], onDelete: Cascade)
+  sequence        Int
+  message         String
+  request_digest  String   @db.Char(64)
+  approved_stage  Int?
+  preview_id      String?  @db.Uuid
+  receipt         Json?
+
+  @@id([user_id, message_id])
+  @@unique([conversation_id, sequence])
 }
 
 model Profile {

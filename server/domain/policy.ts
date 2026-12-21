@@ -51,6 +51,21 @@ export function blockReason(p: Pick<Profile, 'city' | 'diet' | 'allergens'>, r: 
   return null;
 }
 
+export function cartTaskConflict(lines: { dish: Dish; quantity: number }[], policy: {
+  diet: Profile['diet']; allergens: string[]; max_dish_price?: number; ceiling?: number;
+}) {
+  if (lines.some(({ dish }) => !dietAllows(policy.diet, dish))) return 'DIET_CONFLICT';
+  const avoid = policy.allergens.map(canonicalAllergen);
+  const listed = lines.flatMap(({ dish }) => dish.allergens.map(canonicalAllergen));
+  if ([...listed, ...avoid].some(allergen => !isKnownAllergen(allergen))) return 'ALLERGEN_UNKNOWN';
+  if (listed.some(allergen => avoid.includes(allergen))) return 'ALLERGEN_CONFLICT';
+  const { max_dish_price, ceiling } = policy;
+  if ((max_dish_price !== undefined && lines.some(({ dish }) => dish.price > max_dish_price)) ||
+    (ceiling !== undefined && lines.reduce((sum, { dish, quantity }) => sum + dish.price * quantity, 0) > ceiling)) {
+    return 'BUDGET_EXCEEDED';
+  }
+}
+
 // Only return fields needed for discovery. Never forward free-text descriptions to the model.
 export function restaurantForAgent(r: Omit<Restaurant, 'description' | 'open_hours'> & Partial<Pick<Restaurant, 'description' | 'open_hours'>>) {
   const { id, name, city, cuisine, rating, price_band, is_open } = r;

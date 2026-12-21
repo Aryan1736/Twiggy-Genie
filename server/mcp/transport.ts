@@ -5,6 +5,7 @@ import {
   CallToolRequestSchema, DEFAULT_NEGOTIATED_PROTOCOL_VERSION, ErrorCode, ListToolsRequestSchema, McpError
 } from '@modelcontextprotocol/sdk/types.js';
 import type { RequestHandler } from 'express';
+import { cartGuardKey } from '../../shared/genie-cart.ts';
 import type { createAuth } from '../auth.ts';
 import { ApiError } from '../errors.ts';
 import type { createTools } from './tools.ts';
@@ -17,7 +18,11 @@ export function authenticateMcp(verifyBearer: ReturnType<typeof createAuth>['ver
     }
     try {
       const user = await verifyBearer(req.get('authorization') ?? '');
+      if (res.locals.accountMcpOnly && user.kind !== 'account') {
+        throw new ApiError(403, 'HOST_REJECTED', 'Evaluation requests require the configured application host.');
+      }
       res.locals.mcpUserId = user.id;
+      res.locals.mcpUserKind = user.kind;
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) res.set('WWW-Authenticate', 'Bearer realm="twiggy-genie"');
       throw error;
@@ -40,7 +45,7 @@ export function handleMcp(tools: ReturnType<typeof createTools>): RequestHandler
     server.setRequestHandler(CallToolRequestSchema, ({ params }) => {
       const tool = tools.get(params.name);
       if (!tool) throw new McpError(ErrorCode.InvalidParams, 'Unknown tool.');
-      return tool.call(userId, params.arguments ?? {});
+      return tool.call(userId, params.arguments ?? {}, res.locals.mcpUserKind === 'account' ? params._meta?.[cartGuardKey] : undefined);
     });
     const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
     const closeListener = new AbortController();

@@ -1,6 +1,6 @@
 # Twiggy Genie
 
-Twiggy Genie is a food-ordering agent project for India AI Open Round 2. The TypeScript Express API supports accounts, evaluation tokens, protected restaurant discovery, carts, staged checkout and simulated order tracking and cancellation. P2 merged in PR #2. P3 exposes the bearer-authenticated Streamable HTTP endpoint at `/mcp`. Genie and public deployment remain pending. [Project status](docs/STATUS.md)
+Twiggy Genie is a food-ordering agent project for India AI Open Round 2. The TypeScript Express API supports accounts, evaluation tokens, restaurant discovery, carts, staged checkout and simulated orders. PR #3 merged the authenticated `/mcp` endpoint. Genie has a direct Gemini adapter, an account-bound MCP client, and an authenticated chat API with streaming tool progress and durable receipts. Frontend integration and public deployment are later phases. [Project status](docs/STATUS.md)
 
 ## Local setup
 
@@ -80,7 +80,19 @@ An external client can instead use any compatible Streamable HTTP implementation
 
 The supplementary `edit_cart` tool sets a line's absolute quantity, removes it when the quantity is zero, clears the cart, or swaps a line atomically for a dish from the same restaurant. Obtain user authorization for the edit. After a meaningful edit, present a fresh preview before collecting checkout approval. [Cart-edit arguments and policy](docs/CONTRACTS.md#cart-edits)
 
+## Genie and Gemini
+
+The Genie service authenticates existing account sessions and runs actions through the same `/mcp` listener. Use a loopback-capable listener. Conversation and approval state require the additive `20261222120000_genie_foundation` migration, pending on Neon. Start chat at `POST /api/genie/conversations`. Post each user message as JSON with its own UUID and read the SSE response using streaming `fetch`. Tool progress arrives incrementally and assistant text arrives intact after settlement. The message recovery endpoint returns the owned receipt if the stream disconnects. [Architecture](ARCHITECTURE.md#genie-foundation) · [Frontend chat contract](docs/CONTRACTS.md#chat-api)
+
+`npm run test:genie` and `npm run test:chat` exercise real MCP with scripted providers. The commerce API, evaluator MCP and deterministic tests work without Gemini credentials. Use `npm run test:chat:live` for a small opt-in Gemini discovery and reconnect smoke over HTTP.
+
+For the opt-in live smoke, set `GOOGLE_GENERATIVE_AI_API_KEY` and optionally `GENIE_MODEL_ID` in ignored `.env.local`. Exported environment settings take precedence. Genie uses Vercel AI SDK `ai@7.1.16` with the direct `@ai-sdk/google@4.0.147` provider. The verified default is `gemini-3.5-flash-lite` after Helium returned unavailable responses. A failed request keeps the configured model. Use synthetic profiles and a disposable loopback `TEST_DATABASE_URL`, run `npm run build`, then `npm run test:genie:live`. Set `GENIE_SMOKE_HIGH_VALUE=1` to include the two-stage checkout. [Provider configuration](https://ai-sdk.dev/providers/ai-sdk-providers/google) · [Live verification record](docs/TESTING.md#p4-b-gemini-and-natural-language)
+
+Google's unpaid Gemini terms allow submitted content to be used for product improvement and reviewed by people under the stated terms. The development smoke sends synthetic conversations only. Review privacy, data handling, and project quotas before any public release. [Google Gemini terms](https://aistudio.google.com/docs/terms) · [Gemini rate limits](https://aistudio.google.com/docs/rate-limits)
+
 ## Checks
+
+P4-R passed 104 deterministic tests and a local live chat smoke on disposable PostgreSQL. The Genie migration remains pending on Neon because both direct preflight connections timed out. Use the local database setup for development until hosted verification can resume. [Review evidence](docs/TESTING.md#p4-r-independent-review)
 
 ```sh
 npm run typecheck
@@ -90,8 +102,9 @@ npm run audit:data
 npm run demo
 npm run test:integration
 npm run test:mcp
+npm run test:genie
 ```
 
-Set `TEST_DATABASE_URL` in the ignored `.env.local` or your environment to a separate disposable PostgreSQL database. Keep the persistent Neon branch out of this setting. Each integration suite refuses a target matching either configured application URL, then creates, migrates, seeds and removes a unique schema. The test role needs permission to create a schema. Run the build before `test:mcp`, which starts the compiled Express app on loopback. On PowerShell with script execution disabled, use `npm.cmd`.
+Set `TEST_DATABASE_URL` in the ignored `.env.local` or your environment to a separate disposable PostgreSQL database. Keep the persistent Neon branch out of this setting. Each integration suite refuses a target matching either configured application URL, then creates, migrates, seeds and removes a unique schema. The test role needs permission to create a schema. Run the build before `test:mcp` and `test:genie`. `test:genie` requires loopback PostgreSQL. On PowerShell with script execution disabled, use `npm.cmd`.
 
 Start with [AGENTS.md](AGENTS.md). See the [workflow](docs/WORKFLOW.md), [architecture](ARCHITECTURE.md), [testing results](docs/TESTING.md) and [AI usage log](docs/AI_LOG.md).

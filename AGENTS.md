@@ -13,14 +13,14 @@ Applies to all agents and contributors. Read before changing anything. Human own
 - Check status, the active branch, and local and remote branches at the start of implementation. Preserve all uncommitted work. With a clean tree, run `git switch main` and `git pull --ff-only origin main` before starting a new feature branch.
 - Use a dedicated `feat/` branch for each major feature, based on synchronized `main`. Bug fixes may use `fix/` branches. Maintenance and deployment tasks may use `chore/` branches.
 - Inspect existing local and remote feature branches before resuming. Synchronize safely with fast-forward-only updates when possible. Stop for owner coordination if work could be lost or histories have diverged. Avoid automatic conflict resolution, resets, force-pushes, stashing or discarding changes.
-- Parallel agents must use separate branches and preferably separate Git worktrees. Verify the active branch before edits.
+- Work sequentially in this working tree. Finish implementation, review and owner-approved merge of one major feature branch before starting another. Verify the active branch before edits. Start frontend work only after P4 merges.
 - The project owner must approve commits, pushes, pull request creation, merges and deployments. Include the active branch, Git status and changed files in every handoff.
 - Execute routine terminal commands, dependency installs, migrations, builds and tests. Request owner intervention for external accounts, missing credentials, permissions, interactive authorization or architectural approval. Tell the owner where to configure secrets in an ignored local environment file. Never request secrets in chat.
 - Use repository files for project context between sessions. Update status, AI usage and affected docs with actual verification. Report implemented, verified, blocked and pending functionality.
 - Keep Neon credentials in ignored `.env.local` or the hosting environment. Before migrations verify the linked persistent target and pending SQL. Use the direct connection for migrations and keep integration tests on a separate disposable database.
 
 ## Ownership
-Codex: server/, prisma/, shared/, scripts/, tests/, evals/, root build/dependency configuration and backend contract changes. Antigravity: web/ only (including its own dependencies). Human coordinates shared docs and integration. Both may propose documentation changes; only the designated task owner edits status and logs after coordination. Never run concurrent installs or migrations in one working tree. Prefer separate branches/worktrees.
+Codex: server/, prisma/, shared/, scripts/, tests/, evals/, root build/dependency configuration and backend contract changes. Antigravity: web/ only (including its own dependencies), in a later sequential phase. Human coordinates shared docs and integration. Both may propose documentation changes. Only the designated task owner edits status and logs after coordination. Run installs and migrations sequentially.
 
 ## Non-negotiable rules
 - Exact competition endpoint and eight tool names; no fake MCP, no direct commerce shortcut for Genie tool execution.

@@ -1,6 +1,7 @@
 import { ToolSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { mcpToolError, mcpTools, type McpToolName } from '../../shared/mcp.ts';
+import { cartGuard, type CartGuard } from '../../shared/genie-cart.ts';
 import { addItem, clearCart, replaceItem, setItemQuantity, viewCart } from '../commerce/cart.ts';
 import { getMenu, searchRestaurants } from '../commerce/catalogue.ts';
 import { placeOrder, previewOrder } from '../commerce/checkout.ts';
@@ -11,14 +12,14 @@ import { toolFailure, toolResult } from './results.ts';
 
 type RegisteredTool = {
   definition: Tool;
-  call: (userId: string, args: unknown) => Promise<CallToolResult>;
+  call: (userId: string, args: unknown, guard: unknown) => Promise<CallToolResult>;
 };
 
 function registerTool<Input extends z.ZodType, Output extends Record<string, unknown>>(
   name: McpToolName,
   schemas: { input: Input; output: z.ZodType<Output> },
   description: string,
-  execute: (userId: string, args: z.output<Input>) => Promise<unknown>
+  execute: (userId: string, args: z.output<Input>, guard?: CartGuard) => Promise<unknown>
 ): RegisteredTool {
   const { input, output } = schemas;
   return {
@@ -29,9 +30,9 @@ function registerTool<Input extends z.ZodType, Output extends Record<string, unk
         ...z.toJSONSchema(z.union([output, mcpToolError]), { target: 'draft-07' }), type: 'object'
       }
     }),
-    async call(userId, args) {
+    async call(userId, args, guard) {
       try {
-        const result = await execute(userId, input.parse(args));
+        const result = await execute(userId, input.parse(args), cartGuard.optional().parse(guard));
         const validated = output.safeParse(result);
         if (!validated.success) return toolFailure(undefined);
         return toolResult(validated.data);
@@ -52,7 +53,7 @@ export function createTools(db: PrismaClient, clock: Clock) {
       (userId, { restaurant_id, ...filters }) => getMenu(db, userId, restaurant_id, filters)),
     registerTool('add_to_cart', mcpTools.add_to_cart,
       'Add a positive quantity to the existing cart line for the required dish_id. Optional restaurant_id must match the dish. Set the optional whole-cart INR budget only with user consent. The server calculates prices and rejects policy conflicts and cross-restaurant additions.',
-      (userId, args) => addItem(db, userId, args)),
+      (userId, args, guard) => addItem(db, userId, args, guard)),
     registerTool('view_cart', mcpTools.view_cart,
       'Read your current cart, including quantities, prices, total, budget and warnings. Takes no arguments and returns an empty cart when there are no items.',
       userId => viewCart(db, userId)),
@@ -70,13 +71,15 @@ export function createTools(db: PrismaClient, clock: Clock) {
       (userId, { order_id }) => cancelOrder(db, userId, order_id, clock)),
     registerTool('edit_cart', mcpTools.edit_cart,
       'Edit your cart after user authorization. Use set_quantity with dish_id and an absolute quantity from 0 to 99 (0 removes it), clear to empty the cart, or replace with dish_id, replacement_dish_id and quantity from 1 to 99. A replacement must be a new line from the same restaurant and satisfy the current cart policy and budget. Failed changes leave the cart intact. Meaningful edits invalidate checkout previews.',
-      (userId, input) => {
-        if (input.action === 'clear') return clearCart(db, userId);
+      (userId, input, guard) => {
+        if (input.action === 'clear') return clearCart(db, userId, guard);
         if (input.action === 'set_quantity') {
-          return setItemQuantity(db, userId, input.dish_id, { quantity: input.quantity });
+          return setItemQuantity(db, userId, input.dish_id, {
+            quantity: input.quantity, ...(input.quantity > 0 && guard?.budget_override !== undefined ? { budget: guard.budget_override } : {})
+          }, guard);
         }
         const { action: _action, ...replacement } = input;
-        return replaceItem(db, userId, replacement);
+        return replaceItem(db, userId, replacement, guard);
       })
   ];
   return new Map(tools.map(tool => [tool.definition.name, tool]));
