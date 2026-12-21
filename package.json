@@ -3,10 +3,45 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "audit:data": "node scripts/audit.ts",
     "demo": "node scripts/demo.ts",
-    "test": "node --test tests/policy.test.ts"
+    "dev": "node --env-file-if-exists=.env.local --watch server/index.ts",
+    "build": "prisma generate && tsc -p tsconfig.build.json",
+    "start": "node --env-file-if-exists=.env.local dist/server/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/policy.test.ts tests/http.test.ts",
+    "test:integration": "node --env-file-if-exists=.env.local --test tests/postgres.integration.ts",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:status": "prisma migrate status",
+    "db:seed": "node --env-file-if-exists=.env.local scripts/seed.ts",
+    "db:verify-seed": "node --env-file-if-exists=.env.local scripts/seed.ts --verify"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "argon2": "0.45.3",
+    "cookie": "1.1.1",
+    "express": "5.3.0",
+    "express-rate-limit": "8.7.6",
+    "helmet": "9.0.0",
+    "pg": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "3.22.6"
+    }
+  },
+  "devDependencies": {
+    "@neon/config": "1.18.1",
+    "@types/express": "5.0.6",
+    "@types/node": "24.19.5",
+    "prisma": "7.10.1",
+    "typescript": "5.9.3"
   }
 }

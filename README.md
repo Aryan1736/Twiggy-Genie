@@ -1,36 +1,56 @@
-# Twiggy Genie · local starter
+# Twiggy Genie
 
-Start with the competition's real data. This snapshot contains a catalogue audit, a TypeScript policy module, a deterministic filter demo, tests and two work briefs. It has no login, database, hosted API, MCP transport, LLM, web app or end-to-end scores yet.
+Twiggy Genie is a food-ordering agent project for India AI Open Round 2. The TypeScript Express API supports catalogue import, account sessions, evaluation tokens and a protected menu. P1-R verified the compiled API from localhost against persistent PostgreSQL on Neon. Public application deployment remains pending. [Project status](docs/STATUS.md)
 
-## Run from the extracted project folder
+## Local setup
 
-Use Node.js 24. No dependency installation, API keys or database are needed for this snapshot.
+Use Node.js 24. The persistent PostgreSQL database is the existing `twiggy-genie` Neon project (`muddy-forest-38710078`), organization `org-little-frog-78728441`, database branch `production`. This database branch is independent of Git. The linked CLI writes the pooled `DATABASE_URL` and direct `DATABASE_URL_UNPOOLED` to the ignored `.env.local`. Use the pooled connection for the API and seed. Prisma CLI prefers the direct connection for migrations and status. [Neon connection pooling](https://neon.com/docs/connect/connection-pooling)
+
+For a local-only PostgreSQL database, copy `.env.example` to `.env.local`, set `DATABASE_URL` to the local database, and leave `DATABASE_URL_UNPOOLED` unset. The same file is loaded by the development server, built server, Prisma CLI, seed and integration scripts. Exported variables take precedence, including variables supplied by a hosting platform. Use `.env.local` as the only local secret file. If you refresh the Neon connection settings on a linked checkout, target it explicitly with `neon env pull --file .env.local`. No LLM key is needed.
+
+Extract the original competition ZIP so `data/twiggy_genie_v1/` contains `restaurants.json`, `dishes.json` and `intents.json`. The seed uses the first two files. The starter checks also read the intents. The dataset and actual environment files are ignored by Git.
 
 ```sh
-node --version
-npm run audit:data
-npm test
-npm run demo
+npm ci
+npm run db:generate
+npm run db:migrate
+npm run db:status
+npm run db:seed
+npm run db:seed
+npm run db:verify-seed
+npm run dev
 ```
 
-If PowerShell blocks npm scripts, run `npm.cmd` in place of `npm`. The scripts use Node's built-in TypeScript stripping. Add type checking when installing the app dependencies.
+The API defaults to port 3000. Run `npm run build` and `npm start` to use the compiled server. Build with development dependencies available. A runtime-only install uses the built `dist/` and `npm ci --omit=dev`. Keep migrations in a separate step that includes the Prisma CLI. Set `NODE_ENV=production` and the exact HTTPS `APP_ORIGIN` when serving through HTTPS. Set `HOST=127.0.0.1` for a local smoke test. See `.env.example` for session expiry, evaluation token expiry, evaluation request quotas and reverse-proxy configuration.
 
-The demo loads sample 1. It uses fixed filters derived from the sentence, a sample Bengaluru address at 12.9716, 77.5946, and a 20 km/h travel simulation. It finds four matches. The top dish by rating then ETA is D2114 at ₹272 and 20 minutes. Changing the address may change the results. No order is made.
+The import checks all source records before writing and verifies all stored fields in the same transaction. Repeating it on the same database preserves 120 restaurants and 3,000 dishes. Existing discrepancies cause the import to fail and roll back. The API reads the catalogue from PostgreSQL after seeding.
 
-## Files to read
+## API examples
 
-1. [Dataset findings and evaluation cases](docs/CASES.md)
-2. [Proposed architecture](ARCHITECTURE.md)
-3. [Codex and Antigravity work briefs](docs/BUILD.md)
-4. [Policy module](server/domain/policy.ts) and [tests](tests/policy.test.ts)
+`GET /health` returns `{"status":"ok"}` when the API can query the catalogue table in the configured schema. The following bodies can be sent as JSON.
 
-The original v1 files are bundled under `data/twiggy_genie_v1/` for local use and ignored by Git. For a fresh clone, extract the competition ZIP into `data/` so that folder exists. Seed the hosted database from a trusted local copy before testing deployment. Do not depend on ignored local data files at runtime. Keep the evaluation inputs separate from the live agent.
+| Request | Example JSON |
+|---|---|
+| `POST /api/eval/token` | `{"city":"Bengaluru","diet":"veg","allergens":["peanuts"],"budget":500}` |
+| `POST /api/auth/signup` | `{"email":"you@example.test","password":"<choose a password>","profile":{"city":"Bengaluru","diet":"veg","allergens":[]}}` |
+| `POST /api/auth/login` | `{"email":"you@example.test","password":"<your password>"}` |
+| `PATCH /api/me/profile` | `{"address":"Sample address","coordinates":{"lat":12.97,"lng":77.59}}` |
 
-Create a new public repo after unlock. Review staged files and keep secrets out of Git. Make real commits as each step works. Before submission, replace these progress notes with setup and deployment instructions, a test login, the test-token and Inspector steps, feature status, measured eval results, known limitations and an accurate AI usage log.
+Send `Content-Type: application/json` on JSON requests. Send `X-Twiggy-CSRF: 1` with signup, login, logout and cookie-authenticated profile edits. Signup and login set the session cookie. `POST /api/auth/logout` expires that cookie's server-side session.
 
-## AI usage log
+The evaluation response contains only `{"token":"<opaque token>"}`. Pass it as `Authorization: Bearer <token>` to `GET /api/me`, `PATCH /api/me/profile` or `GET /api/restaurants/R001/menu`. Each issue request creates a fresh account profile for evaluation. The menu filters by city, opening snapshot, diet, listed allergens and per-dish budget. Catalogue allergen labels cannot guarantee ingredient safety or absence of cross-contact. [HTTP contracts](docs/CONTRACTS.md)
 
-- 21 Dec 2026 · ChatGPT / Codex examined the v1 archive, drafted the initial policy module, test cases, audit, demo and development notes. Node ran the local checks. Human review and integration are pending.
+## Checks
 
-## Contributor workflow
-Start with [AGENTS.md](AGENTS.md), then [current status](docs/STATUS.md), [requirements](docs/REQUIREMENTS.md), [decisions](docs/DECISIONS.md), [contracts](docs/CONTRACTS.md), [workflow](docs/WORKFLOW.md), [testing](docs/TESTING.md), [AI log](docs/AI_LOG.md) and [submission checklist](docs/SUBMISSION.md). These are planning documents, not evidence of completed features. Human approval is required for proposed decisions and contract changes.
+```sh
+npm run typecheck
+npm run build
+npm test
+npm run audit:data
+npm run demo
+npm run test:integration
+```
+
+Set `TEST_DATABASE_URL` in the ignored `.env.local` or your environment to a separate disposable PostgreSQL database. Keep the persistent Neon branch out of this setting. The suite refuses a target matching either configured application URL, then creates, migrates, seeds and removes a unique schema in the disposable database. The test role needs permission to create a schema. On PowerShell with script execution disabled, use `npm.cmd`.
+
+Start with [AGENTS.md](AGENTS.md). See the [workflow](docs/WORKFLOW.md), [architecture](ARCHITECTURE.md), [testing results](docs/TESTING.md) and [AI usage log](docs/AI_LOG.md).

@@ -1,0 +1,121 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../server/generated/prisma"
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserKind {
+  account
+  evaluation
+}
+
+enum Diet {
+  veg
+  jain
+  eggetarian
+  nonveg
+}
+
+enum VegType {
+  veg
+  egg
+  nonveg
+}
+
+enum CoordinateSource {
+  provided
+  city_default
+}
+
+enum City {
+  Bengaluru
+  Mumbai
+  Delhi
+  Hyderabad
+  Pune
+  Chennai
+}
+
+model User {
+  id            String      @id @default(uuid()) @db.Uuid
+  kind          UserKind
+  email         String?     @unique
+  password_hash String?
+  created_at    DateTime    @default(now()) @db.Timestamptz(3)
+  profile       Profile?
+  sessions      Session[]
+  bearer_tokens BearerToken[]
+}
+
+model Profile {
+  user_id           String           @id @db.Uuid
+  user              User             @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  city              City
+  address           String?
+  lat               Float
+  lng               Float
+  coordinate_source CoordinateSource
+  diet              Diet
+  allergens         String[]
+  budget            Int?
+  updated_at        DateTime         @updatedAt @db.Timestamptz(3)
+}
+
+model Session {
+  digest     String   @id @db.Char(64)
+  user_id    String   @db.Uuid
+  user       User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  created_at DateTime @default(now()) @db.Timestamptz(3)
+  expires_at DateTime @db.Timestamptz(3)
+
+  @@index([user_id])
+  @@index([expires_at])
+}
+
+model BearerToken {
+  digest     String   @id @db.Char(64)
+  user_id    String   @db.Uuid
+  user       User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  created_at DateTime @default(now()) @db.Timestamptz(3)
+  expires_at DateTime @db.Timestamptz(3)
+
+  @@index([user_id])
+  @@index([expires_at])
+}
+
+model Restaurant {
+  id          String @id
+  name        String
+  city        City
+  cuisine     String
+  description String
+  lat         Float
+  lng         Float
+  rating      Float
+  open_hours  String
+  is_open     Boolean
+  price_band  Int
+  dishes      Dish[]
+
+  @@index([city])
+}
+
+model Dish {
+  id            String     @id
+  restaurant_id String
+  restaurant    Restaurant @relation(fields: [restaurant_id], references: [id], onDelete: Restrict)
+  name          String
+  veg_type      VegType
+  jain_friendly Boolean
+  spice_level   Int
+  allergens     String[]
+  price         Int
+  prep_minutes  Int
+  rating        Float
+
+  @@index([restaurant_id])
+}

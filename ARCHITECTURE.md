@@ -1,6 +1,35 @@
-# Twiggy Genie · proposed architecture
+# Twiggy Genie architecture
 
-Only the policy helpers and local data tools exist in this snapshot. Update this diagram as each part ships.
+Phase P1-B implements the Express API, catalogue policies and PostgreSQL shown below. The following diagram describes the target architecture for later phases.
+
+```mermaid
+flowchart LR
+  Client[Browser or eval client] --> API[Express API]
+  API --> Auth[Session and bearer verification]
+  API --> Menu[Profile-based menu policy]
+  Auth --> Prisma[Prisma and pg]
+  Menu --> Prisma
+  Prisma --> DB[(PostgreSQL)]
+  Seed[Validated original JSON seed] --> Prisma
+```
+
+## Backend foundation
+
+Signup hashes the password with Argon2id and inserts the account, profile and session atomically. Login checks the stored Argon2id hash and creates a new session. The server returns a cookie with an opaque value. In production it uses the `__Host-` prefix, `Path=/`, Secure, HttpOnly and SameSite=Lax. Cookie writes require a custom header and check Origin when present. The API is same-origin and provides no cross-origin credential support. [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) · [OWASP CSRF prevention](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)
+
+Session cookies and evaluation tokens use 32 random bytes. Database lookup uses SHA-256 digests. Expired credentials are rejected. Logout removes the presented session. Session expiry defaults to seven days and evaluation token expiry to one day. Profile updates derive the owner from that credential and lock only the owner's profile while updating. Defaults are configurable for local and evaluation use.
+
+The migration includes unique emails and digests, user foreign keys, city and dietary enums, whole-INR integer prices and budgets, timestamp fields with time zones, and catalogue value checks. The seed preserves source coordinates, IDs, availability and description text. Menu responses expose an allowlist of restaurant and dish properties. In-process rate limits apply per IP for one service instance. Request logs record a generated request ID, HTTP status and timing. Bodies, paths, credentials and database errors are excluded from request logs.
+
+Coordinates provided explicitly carry the `provided` source. For city-only profiles or addresses without coordinates, `city_default` denotes a simulator point. No address geocoding occurs. City points are Bengaluru (12.9716, 77.5946), Mumbai (19.0760, 72.8777), Delhi (28.6139, 77.2090), Hyderabad (17.3850, 78.4867), Pune (18.5204, 73.8567) and Chennai (13.0827, 80.2707). Menu ETA adds the dish prep time to estimated travel time at 20 km/h, rounded up to whole travel minutes.
+
+## Persistent database
+
+Neon hosts PostgreSQL for project `muddy-forest-38710078` on its `production` database branch. The service stays a long-running Node.js Express process, with one Prisma client and one `pg` pool per process. The pool uses Neon's pooled endpoint from `DATABASE_URL`. Imports use the same application URL. Prisma CLI uses `DATABASE_URL_UNPOOLED` for migrate deploy and status so migration locking can use a direct session. Runtime TLS verifies the certificate and hostname for Neon-issued URLs, and the driver enables channel binding. [Neon secure connections](https://neon.com/docs/connect/connect-securely) · [Prisma PostgreSQL connections](https://www.prisma.io/docs/orm/v7/core-concepts/supported-databases/postgresql)
+
+The CLI's ignored `.neon` file pins the database target and the tracked `neon.ts` declares the Postgres-only service policy. The CLI refreshes the ignored `.env.local` on deploy. Process environment values take precedence. A measured Neon connection exceeded the original three-second connection limit. The pool now allows up to 15 seconds to connect or acquire a client, retains a five-second query timeout, and allows the seed transaction up to 15 seconds to start. Request readiness queries a migrated catalogue table. Graceful server shutdown stops accepting traffic, lets active requests finish and disconnects Prisma's pool.
+
+## Target architecture
 
 ```mermaid
 flowchart TD

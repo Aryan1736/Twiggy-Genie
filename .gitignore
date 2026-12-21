@@ -8,3 +8,5 @@ coverage/
 *.log
 *.pem
 .local/
+server/generated/prisma/
+.neon
