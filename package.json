@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/policy.test.ts tests/http.test.ts tests/commerce.test.ts tests/checkout.test.ts",
     "test:integration": "node --env-file-if-exists=.env.local --test tests/postgres.integration.ts",
+    "test:mcp": "node --env-file-if-exists=.env.local --test tests/mcp.integration.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "db:status": "prisma migrate status",
@@ -22,6 +23,7 @@
     "db:verify-seed": "node --env-file-if-exists=.env.local scripts/seed.ts --verify"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "argon2": "0.45.3",

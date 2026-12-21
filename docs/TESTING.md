@@ -1,6 +1,59 @@
 # Verification and eval plan
 Use a disposable test database for integration tests. Run the starter audit, demo and tests with the original ignored data. Record commands, environment, commit and results.
 
+## P3-M integration verification
+
+On `feat/mcp-server` at base `0057288`, `npm run typecheck`, `npm run build`, `npm test` and `git diff --check` passed. All 22 unit/starter tests passed and all 43 compiled files matched the verified P3-R build. Dependencies and runtime code remained unchanged during P3-M. The 33 PostgreSQL tests, 15 MCP tests, Inspector CLI smoke, dependency audits and hosted MCP smoke below are P3-R evidence.
+
+Neon CLI confirmed the existing `production` compute matches the direct and pooled hostnames in ignored `.env.local`. An inherited JDBC runtime URL would have overridden the project's PostgreSQL URL, so the read-only checks used the two file values in their subprocess. Direct `prisma migrate status` reported three current migrations. Direct `prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code` reached the 25-second deadline. The fresh direct check confirms connectivity for migration status. The most recent completed drift check remains the pooled P3-R result of zero differences. No migration or hosted write ran during P3-M.
+
+## P3-R review and verification — 21 Dec 2026
+
+`feat/mcp-server` and `origin/main` both point to PR #2 merge `0057288`. P3 remains uncommitted. The review found no high- or critical-severity issue in the inspected flow. Normal account sessions still require a P4 bearer issuance path. The fixtures confirmed an account-owned bearer resolves the same account cart.
+
+| Severity | Confirmed finding and fix | Regression |
+|---|---|---|
+| Low | `server/app.ts` relied on Origin and bearer checks without the SDK's Host allowlist. `server/index.ts` now defaults local binding to loopback and the MCP route validates the Host against the configured hostname and local allowances. | Unapproved Host and Origin return 403. Origin-less SDK clients and the configured Origin work. |
+| Low | `server/mcp/transport.ts` passed batches to the SDK even for single-message protocol versions. The handler rejects modern batches and empty arrays. | A November 2025 ping batch returns 400. A March 2025 ping batch still works. |
+| Low | MCP cleanup waited for the SDK response even if the HTTP connection closed. It now closes request-local SDK state when the response or connection closes. | A placement disconnected while waiting on its owner lock still commits exactly once. The owner replay recovers that receipt. |
+
+| Command | Fresh result |
+|---|---|
+| `npm run typecheck`, `npm run build` | Passed on Node 24.24.0 with SDK 1.32.3. The build regenerated Prisma Client 7.10.1. |
+| `npm test` | 22 passed, zero failed. |
+| `npm run test:integration` | 33 passed, zero failed. Includes 40/40 original evaluation profile requests. |
+| `npm run test:mcp` | 15 passed, zero failed against compiled Express on disposable PostgreSQL. Covers the eight mandatory tools and `edit_cart`, including rollback and concurrent edits, independent bearer ownership, high-value stages, stale previews and response loss. |
+| Inspector CLI 2.20.0, `--protocol-era legacy`, `tools/list --strict` and `tools/call view_cart` | Both passed over Streamable HTTP on disposable PostgreSQL. All nine tool names were discovered and `view_cart` returned the expected empty cart. The Inspector was installed transiently through `npm exec`. |
+| `npm audit`, `npm audit --omit=dev`, `git diff --check` | Passed. Both audits reported zero vulnerabilities. |
+| `prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code` | No difference detected against Neon through the pooled URL for read-only introspection. The direct URL attempt returned P1001. |
+| Neon checksum query and Git/file comparison | All three applied checksums match the Git migration blobs. All four migration tree file hashes and all six dataset hashes match the start of P3-R. Windows normalizes the first two SQL files to CRLF on checkout. The checkout migration retains its mixed bytes and path-specific attribute. |
+
+The first MCP test run passed 14 of 15 tests. The Host fixture used Node fetch, which supplied its own Host. The corrected fixture sends that case through Node HTTP and the full suite passes. The earlier integrity helper expected raw cart migration bytes to match the applied LF digest. The canonical Git blob matches the live checksum and the working bytes match the pre-review capture.
+
+The authenticated smoke served compiled Express on localhost against the existing hosted Neon database. The shell's pre-existing JDBC value stopped the first attempt before issuance. The smoke used the pooled PostgreSQL URL from ignored `.env.local` on the next run. `GET /health` and the sole `POST /api/eval/token` both returned 200. The official SDK initialized and discovered all nine tools. Search returned two Bengaluru restaurants. The R085 menu returned nine eligible dishes and included D2114 at ₹272. `view_cart` returned `{"id":null,"version":0,"items":[],"total":0,"budget":500,"warnings":[]}`. The client, HTTP listener and database connection closed cleanly. The synthetic evaluation identity remains under its normal bearer expiry at `2026-12-22T12:05:11.252Z`. It owns zero carts and zero orders. The ignored smoke receipt records issuance. Public HTTPS and graphical Inspector checks remain pending.
+
+## P3-A MCP verification — 21 Dec 2026
+
+`feat/mcp-server` is based on synchronized PR #2 merge `0057288`. Checks used Node 24.24.0, TypeScript 5.9.3, Express 5.3.0, Zod 4.6.7 and official MCP SDK 1.32.3. Test writes ran in generated schemas on the dedicated loopback PostgreSQL 18.3 cluster using `TEST_DATABASE_URL`. Each suite removed its own schema.
+
+| Command or check | Actual result |
+|---|---|
+| `npm ci`, `npm ls @modelcontextprotocol/sdk express zod typescript --depth=0` | Clean install and expected top-level versions. |
+| `npm run typecheck`, `npm run build` | Passed. The build regenerated Prisma Client 7.10.1 and compiled the server and client. |
+| `npm test` | 22 passed, zero failed. |
+| `npm run test:integration` | 33 passed, zero failed. All 40 supplied profile requests remain compatible with the token endpoint. |
+| `npm run test:mcp` | 10 passed, zero failed. The official client initialized, discovered eight typed tools and called compiled Express over real HTTP. The 2025-03-26 initializer and unsupported protocol header were also exercised. |
+| `node dist/server/index.js` with isolated PostgreSQL | A separate compiled process passed readiness, evaluation token issuance, official-client initialization, discovery and search on loopback. Its temporary schema was removed. |
+| `npm audit`, `npm audit --omit=dev` | Both reported zero vulnerabilities. |
+| `npm run db:status` | Read-only Neon status reported all three migrations up to date. Authenticated hosted MCP smoke is pending a valid synthetic bearer. No Neon writes or migration deploys ran for P3-A. The P2-R/P2-M hosted catalogue and schema evidence below remains the latest full hosted verification. |
+| `git diff --check`, Git migration comparison, `Get-FileHash` on original data | Whitespace check passed, migration files and their attributes match the base commit, and all six original data files match their pre-change SHA-256 hashes. |
+
+The first typecheck found a mismatch between Zod's broad JSON Schema type and the SDK's narrower Tool schema. The registry now parses each definition with the SDK's Tool schema. In the first MCP run, six checkout-related cases returned `INTERNAL_ERROR` because the test fixture passed a Prisma client from the source module to a compiled app. Using the compiled database factory fixed the fixture. The repeat run passed every case.
+
+The MCP suite verifies missing, malformed, invalid and expired bearer rejection, session-header and cookie independence, origin and content negotiation, strict arguments, owned cart persistence, normal placement, staged high-value placement, lifecycle and cancellation. It checks saved diet, Jain and allergen restrictions, closed restaurants, budget overruns, wrong restaurant IDs, price or ownership injection and cart conflicts. Concurrent placement commits one order, and only its owner receives the replay reference. The Mumbai D1077 × 10 case validates a ₹2,280 stage-one challenge under a ₹3,000 explicit budget and unchanged expiry. Exactly ₹2,000 takes one approval. No first-stage order exists, the next credential is distinct, and a foreign caller cannot recover the receipt. All eight injected descriptions are absent from both MCP result forms.
+
+P3-A reviewed all 40 exact sentences and the [existing case mapping](CASES.md). Discovery, cart validation and preview support cases 1–3, 5–10, 12–17, 19–24, 26–31, 33–38 and 40 subject to the documented catalogue gaps and consent. Cases 4, 6, 11, 18, 25, 32 and 39 also need Genie to clarify ambiguity. P3-R added [cart edits](CONTRACTS.md#cart-edits) for absolute quantities, removals, clearing and same-restaurant replacement. Genie consent, model-level injection behavior and M6 scoring remain pending.
+
 ## P2-M integration verification — 21 Dec 2026
 
 Aryan authorized the P2 commit, push, pull request and conditional merge. On `feat/commerce-engine`, `npm run typecheck`, `npm run build`, `npm test` and `git diff --check` passed. The unit suite passed 22 tests. All 38 compiled files matched the P2-R build, so the 33 isolated PostgreSQL integration tests, compiled smoke and hosted catalogue checks remain P2-R evidence. The migration integrity gate compares all three files against the applied Neon checksums, including the original Git LF bytes for P1 and the exact mixed-line-ending checkout migration preserved by `.gitattributes`.

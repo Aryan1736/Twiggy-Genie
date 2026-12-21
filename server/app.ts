@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { hostHeaderValidation } from '@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js';
 import type { PrismaClient } from './generated/prisma/client.ts';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
@@ -13,6 +14,8 @@ import { systemClock, type Clock } from './commerce/lifecycle.ts';
 import { cancelOrder, trackOrder } from './commerce/orders.ts';
 import type { Config } from './config.ts';
 import { ApiError, errorHandler } from './errors.ts';
+import { createTools } from './mcp/tools.ts';
+import { authenticateMcp, handleMcp } from './mcp/transport.ts';
 import { profileDto, updateProfile } from './profiles.ts';
 
 function jsonOnly(req: Request, _res: Response, next: NextFunction) {
@@ -50,6 +53,8 @@ export function createApp(db: PrismaClient, config: Config, log = console.info, 
   const json = express.json({ limit: '16kb', inflate: false });
   const loginLimit = limitRequests(20);
   const evalLimit = limitRequests(config.EVAL_RATE_LIMIT);
+  const mcpHosts = [new URL(config.APP_ORIGIN).hostname];
+  if (config.NODE_ENV !== 'production') mcpHosts.push('localhost', '127.0.0.1', '[::1]');
 
   function protectBrowserWrite(req: Request, _res: Response, next: NextFunction) {
     const origin = req.get('origin');
@@ -96,6 +101,10 @@ export function createApp(db: PrismaClient, config: Config, log = console.info, 
     const token = await auth.issueEvalToken(evalInput.parse(req.body));
     res.json({ token });
   });
+  app.route('/mcp')
+    .all(limitRequests(1200), hostHeaderValidation(mcpHosts), authenticateMcp(auth.verifyBearer, config.APP_ORIGIN))
+    .post(jsonOnly, json, handleMcp(createTools(db, clock)))
+    .all((_req, res) => { res.set('Allow', 'POST').status(405).end(); });
   app.get('/api/me', async (req, res) => {
     const user = await auth.authenticate(req);
     res.json({ id: user.id, kind: user.kind, ...(user.email ? { email: user.email } : {}), profile: profileDto(user.profile) });

@@ -1,10 +1,13 @@
 # Twiggy Genie architecture
 
-The P1 foundation and P2 commerce API use the following architecture.
+The P1 foundation, P2 commerce API and P3 MCP adapter use the following architecture.
 
 ```mermaid
 flowchart LR
   Client[Browser or eval client] --> API[Express API]
+  Evaluator[Official or compatible MCP client] --> MCP[Streamable HTTP /mcp]
+  MCP --> Auth
+  MCP --> Commerce
   API --> Auth[Session and bearer verification]
   API --> Commerce[Shared discovery, cart and checkout services]
   Auth --> Prisma[Prisma and pg]
@@ -32,6 +35,8 @@ Express obtains the authenticated user ID and delegates to `searchRestaurants`, 
 
 Every profile or cart write starts a Read Committed transaction and acquires the same transaction-scoped advisory lock keyed by authenticated user ID. Lock order is user first, followed by profile/cart reads, line and header writes, then commit. First-cart creation, validation, line writes and version changes are atomic. A waiting transaction reads the latest committed profile and cart after it acquires the lock. Cart views use Repeatable Read so header, profile and lines form one snapshot. Different users transact independently, except in the harmless event of a hash collision that serializes their writes. Catalogue import is out of band and insert-and-verify only. [PostgreSQL explicit locking](https://www.postgresql.org/docs/current/explicit-locking.html) · [Neon connection pooling](https://neon.com/docs/connect/connection-pooling)
 
+The supplementary MCP cart editor uses the existing set and clear services. Its replacement service acquires the same write lock, verifies that the target is a new line at the current restaurant, and validates the complete proposed cart against the current profile, open state and effective budget. It deletes the old line, inserts the new line and increments the existing cart revision in a single commit. The revision invalidates earlier checkout previews.
+
 ## Checkout and order lifecycle
 
 `previewOrder` and `placeOrder` reuse `withUserWrite`, `readCartState`, `cartSnapshot` and the cart's validation. Each preview generates a fresh 32-byte opaque ID and stores its SHA-256 digest. The `CheckoutConfirmation` row binds the owner, cart ID and revision, five-minute expiry, stage and digest of a canonical server snapshot. The snapshot includes dish IDs and quantities, prices, total, effective budget, restaurant details, the profile revision, diet, allergens and delivery location. Profile writes increment a revision so restoring prior values does not reactivate a preview. Accounts require a saved address. Evaluation users may use their saved simulation point.
@@ -43,6 +48,12 @@ A high-value first approval consumes step 1 and inserts a distinct step 2 in the
 At placement the simulator stores its scheduled timestamps. ACCEPTED falls two seconds after PLACED and PREPARING follows at five seconds. Dispatch and delivery follow using one wall-clock second per simulated minute of preparation and travel, with a minimum of one second per segment. Tracking and cancellation take the same owner lock and append all due intermediate events before returning. A restarted process can materialize the same history from the persisted timestamps. Cancellation is allowed before dispatch and recorded as a terminal event. A repeated cancellation returns the original result. A rejected late cancellation still persists previously due progression. [Prisma transactions](https://www.prisma.io/docs/orm/prisma-client/queries/transactions)
 
 The backend enforces the stages and accepts the exact checkout snapshot. In P4 the host must use two separate explicit user messages for a high-value order. It must bind each message to the pending user, preview and approval stage, use it once and keep both credentials out of model context.
+
+## MCP transport and identity
+
+Express authenticates the bearer on every applicable `/mcp` request. Each accepted POST gets its own SDK server and Streamable HTTP transport. Express closes them after the response or a connection close. A commerce transaction already admitted may finish after the disconnect. The SDK handles the protocol lifecycle, negotiation and message framing. A shared tool registry maps validated calls to commerce services. Each SDK handler receives the user ID from its own verified HTTP request. There is no MCP session to share or resume. Commerce state and simulator timestamps live in PostgreSQL.
+
+The server replies with JSON for requests and accepts notifications with empty HTTP 202 responses. GET and DELETE return 405. The endpoint checks the Host against `APP_ORIGIN` and allows loopback hostnames in development and tests. A supplied Origin must match `APP_ORIGIN` exactly. Clients may omit Origin. The endpoint applies a 16 KiB uncompressed JSON limit and a separate per-IP request limit. Protocol versions from June 2025 onward use one message per POST. The SDK retains March 2025 batch compatibility. Production HTTPS proxy configuration must preserve the public Host. Browser clients served from another origin need an explicit future integration decision. [Streamable HTTP specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [TypeScript SDK server guide](https://ts.sdk.modelcontextprotocol.io/server)
 
 ## Persistent database
 
@@ -81,7 +92,7 @@ Keep one TypeScript service for the API, agent, MCP server and simulator. Deploy
 ## Decisions to test
 
 - POST /api/eval/token must create a fresh isolated user each time and return just a token. Accept the exact profile fields from the brief. A city-only profile needs a documented simulated city coordinate. Mark the ETA as estimated. Use actual saved coordinates for normal users.
-- Implement the eight exact tool names over Streamable HTTP with input and output schemas and bearer auth. For quantity edits, specify set, increment and remove semantics explicitly, e.g. with an additional cart-edit tool. Keep basic add_to_cart working.
+- P3 exposes the eight mandatory tools and supplementary `edit_cart`. P4 still needs trusted edit authorization, budget consent and a user-bound credential for signed-in accounts.
 - Recompute totals from authoritative rows. A budget change requires explicit consent. For orders above ₹2,000 require a separate additional confirmation. After first approval return a pending challenge bound to the same snapshot. A single call must never complete that flow. External clients are responsible for collecting human consent. An ID alone proves a preview exists. Genie additionally checks the latest user turn and its pending approval state in code.
 - Reject invalid, stale, mismatched, expired or consumed previews. In a database transaction lock the cart and preview, recheck constraints and open status, consume the preview and create exactly one order. Test concurrent submissions.
 - Document the simulator speed, rounding, opening-state snapshot and cancellation policy. A simple ETA for one restaurant uses the maximum preparation time of the cart items plus travel time.
