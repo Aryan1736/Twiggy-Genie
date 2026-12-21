@@ -1,6 +1,104 @@
 # Verification and eval plan
 Use a disposable test database for integration tests. Run the starter audit, demo and tests with the original ignored data. Record commands, environment, commit and results.
 
+## P2-M integration verification — 21 Dec 2026
+
+Aryan authorized the P2 commit, push, pull request and conditional merge. On `feat/commerce-engine`, `npm run typecheck`, `npm run build`, `npm test` and `git diff --check` passed. The unit suite passed 22 tests. All 38 compiled files matched the P2-R build, so the 33 isolated PostgreSQL integration tests, compiled smoke and hosted catalogue checks remain P2-R evidence. The migration integrity gate compares all three files against the applied Neon checksums, including the original Git LF bytes for P1 and the exact mixed-line-ending checkout migration preserved by `.gitattributes`.
+
+The initial staged whitespace check flagged the checkout SQL's already-applied CRLF terminator. The path-specific attribute now recognizes that terminator. All three staged blobs matched Neon by SHA-256, and the scoped secret scan and six dataset hash checks passed.
+
+## P2-R independent commerce review — 21 Dec 2026
+
+Continued the dirty `feat/commerce-engine` worktree at `18f7c58`. Fetch showed zero commits of divergence with `origin/main`. Reviewed ownership and request validation, checkout and retry behavior, policy and projections, lifecycle, database constraints and the eight future MCP service mappings. No files were staged. P2-R has made no persistent database writes.
+
+The focused pre-fix run passed the seed fixture and reproduced both regressions. An approval issued before a price change returned HTTP 201 after the original price was restored. A retry of a consumed final credential returned HTTP 409 without an order reference. Both now have real PostgreSQL regressions. The fix binds PostgreSQL catalogue row versions and holds share locks from before revalidation through commit. The retry still returns 409 and includes the owned order ID when the replayed credential completed placement.
+
+| Severity | Confirmed finding | Fix and regression evidence |
+|---|---|---|
+| Medium | Checkout fingerprint compared visible values only. An edit followed by restoration could reactivate a previous approval. Catalogue rows could also change after validation. | Bind row versions and take shared locks in checkout before reading authoritative rows. Real PostgreSQL rejects a restored price or closed/reopened restaurant and waits for concurrent catalogue changes. |
+| Medium | When a final placement response was lost, `PREVIEW_USED` confirmed consumption without identifying the completed order. Same-credential replay still prevented duplicate placement. | Keep the 409 code and return `error.details.order_id` for the final credential's owned order. A foreign replay is indistinguishable from an unknown reference. First-stage replay yields neither a challenge nor an order reference. |
+
+| Fresh command or check | Actual result |
+|---|---|
+| `npm run db:generate`, `npm run typecheck`, `npm run build` | Passed on Node 24.24.0 and Prisma 7.10.1. The initial typecheck caught syntax outside the project's erasable TypeScript and ES library settings. The property declaration and test latches now use the existing target. |
+| `npm test` | 22 passed, zero failed. |
+| `npm run test:integration` | 33 passed, zero failed on isolated PostgreSQL 18.3. Includes all 40 original evaluation profile checks, ₹1,999/₹2,000/₹2,001 boundaries, expiry while waiting for the user lock, a concurrent catalogue writer, rollback, and concurrent tracking and cancellation. |
+| `node --env-file-if-exists=.env.local .local/p2r-checkout-smoke.mjs` | Compiled local HTTP passed for restored-price rejection, fresh placement, owner recovery, foreign denial and one persisted order. The harness removed its disposable schema. |
+| `npm run db:status`, `node node_modules/prisma/build/index.js migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code`, `npm run db:verify-seed` | Fresh Neon read-only checks passed. Three migrations applied, zero Prisma drift, and a field-for-field match for all 120 restaurants and 3,000 dishes. |
+| Neon migration and custom object reads | P1 checksum matched Git's LF form. Cart and checkout migration checksums matched their working bytes. Checkout and cart constraints, both order uniqueness indexes, catalogue lock privileges, and the enabled immutability trigger were verified. The first trigger diagnostic needed a PostgreSQL `char`-to-text cast. |
+| Git conversion simulation, `git diff --check`, `Get-FileHash` | Simulated clean and checkout filters with `core.autocrlf` true, false and input. All retained the checkout migration bytes. The diff was clean and all six dataset hashes matched the earlier capture. The actual staged-byte check belongs to P2-M. |
+| `npm audit`, `npm audit --omit=dev` | Zero reported vulnerabilities. |
+
+The names and cuisine fields in the supplied catalogue had no control characters, and all eight injected descriptions remained outside discovery output. Treat every text field as data in P4. No phase-3 tools or transport were implemented. There are no service-shape blockers for P3. Live MCP compatibility and consent orchestration remain future verification. Losing the first-stage challenge requires a fresh preview and two new approvals. The fingerprint-format change invalidates outstanding previews issued by the pre-review build.
+
+P2-R used prior hosted HTTP evidence and fresh read-only Neon checks. Existing synthetic counts remained one cancelled order and one delivered order. No migrations were edited or applied and no new cloud smoke orders were created. Next safe action is P2-M after Aryan approves the Git workflow.
+
+## P2-B checkout verification — 21 Dec 2026
+
+Continued the uncommitted P2-A tree on `feat/commerce-engine`. After `git fetch origin`, the branch base and `origin/main` both matched PR #1 merge `18f7c58`. The fresh baseline passed typecheck, production build, 19 unit/starter tests and 16 PostgreSQL integration tests. Neon status showed both existing migrations applied. Verification used Node 24.24.0, npm 10.9.3, Prisma 7.10.1 and disposable PostgreSQL 18.3.
+
+| Command | Fresh result |
+|---|---|
+| `npm run db:generate`, `npm run typecheck`, `npm run build` | Passed. No dependency changes. |
+| `npm test` | 22 passed, zero failed. The new unit tests cover checkout input shapes, lifecycle boundaries and terminal or backwards-clock behavior. |
+| `npm run test:integration` | 28 passed, zero failed. Preserves all 16 P1/P2-A scenarios and 40 original evaluation profile checks. The 12 additional tests cover approval expiry, replays, ownership, stages, the exact ₹2,000 and ₹2,001 boundary, snapshots, rollback, and concurrent checkout and lifecycle operations. |
+| `npm run db:migrate`, `npm run db:status`, `node node_modules/prisma/build/index.js migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code` | Additive upgrade passed locally with zero schema drift. The disposable integration suite also verified a fresh install and two idempotent imports. |
+| `npm run db:verify-seed`, `npm run audit:data`, `npm run demo`, PowerShell `Get-FileHash` | All 120 restaurant and 3,000 dish rows matched. Demo returned four matches, led by D2114 at ₹272 and 20 simulated minutes. All six source file hashes matched the P2-A and P2-B baseline captures. |
+| `npm audit`, `npm audit --omit=dev`, `git diff --check` | Zero reported vulnerabilities and clean diff checks. |
+
+The concurrency tests use real PostgreSQL transactions. Two deliberate database failures inside the disposable schema return sanitized HTTP 500s. They prove that a failing order insert and a failing cart transition both roll back the complete checkout. The controlled clock tests exercise each lifecycle event, a fresh Prisma client, a backwards clock, a cancellation at the dispatch boundary, and simultaneous tracking and cancellation. The exact ₹2,000 test uses existing Pune dishes D0101 and D0112. The ₹2,001 test temporarily changes an existing dish price inside the disposable schema and restores it.
+
+### Hosted smoke and cleanup
+
+`node .local/p2b-checkout-smoke.mjs` exercised the compiled production entry point on loopback against disposable PostgreSQL and Neon. The disposable run captured every HTTP assertion, including 201 placement at ₹272, 409 replay, 404 foreign access, 200 cancellation, 202 first approval at ₹2,280 and 201 placement using the distinct challenge. The P2-A compiled smoke also passed on disposable PostgreSQL after the checkout migration.
+
+On Neon, the captured HTTP run reached the ₹2,280 first-stage challenge before the terminal session became unavailable. A follow-up read confirmed exactly two synthetic orders, empty purchased carts, and consumed confirmations. The Mumbai order references the consumed second-stage credential and its consumed stage-one parent. The ₹272 Bengaluru order remains CANCELLED. The existing Mumbai order was advanced through the normal tracking service and now has all five lifecycle events ending in DELIVERED. The two Neon evaluation identities and their terminal orders were retained to preserve the smoke evidence. The disposable integration schemas had already been removed by teardown. Scoped cleanup removed the two local P2-B smoke identities and their checkout records, preserved the catalogue and stopped the disposable server.
+
+`npm run db:status` confirmed the three applied Neon migrations. Prisma's schema diff found zero drift and `npm run db:verify-seed` matched all 120 restaurants and 3,000 dishes. A read of the migration history confirmed the SQL checksums and an enabled order-item update trigger. The P1 checksum matched after normalizing the Windows working copy to Git's LF form. The P2-A and P2-B working copy bytes matched their applied checksums exactly. The checkout migration used mixed line endings when applied, so a path-specific `.gitattributes` rule preserves its bytes. Git's filtered and raw blob hashes matched after the rule was added. No migration was reapplied during resumption.
+
+### P2-B supplied case mapping
+
+The existing P2-A mapping below covers all 40 cases. Cases 1, 2, 8, 15, 22, 29 and 36 depend on a preview-first checkout with a matching credential. The backend tests prove missing or foreign approvals cannot place an order and changed quantities require a new preview. Cases 3, 7, 9, 10, 12–14, 16–17, 19–21, 23–24, 26–28, 30–31, 33–35, 37–38 and 40 use deterministic diet, allergen and budget checks, including checkout after a profile or catalogue restriction changes. Cases 4, 6, 11, 18, 25, 32 and 39 still need agent-level clarification. The ₹2,280 Mumbai group regression covers case 5's intended approval behavior using an available dish. The original Pune request still has no biryani match. Tracking and cancellation have independent integration scenarios since the supplied requests do not exercise them directly. End-to-end intent scoring remains M6 work.
+
+## P2-A commerce verification — 21 Dec 2026
+
+Branch `feat/commerce-engine` based on PR #1 merge `18f7c58`. The pre-change run passed typechecking, build and 16 unit/starter tests with the preinstalled Node 22.19.0 and npm 10.9.3. The original eight integration tests passed in a dedicated loopback PostgreSQL 18.3 cluster after providing a disposable database URL. The prior checkout had no `TEST_DATABASE_URL`. The direct Neon status check reported the P1 migration up to date.
+
+| Command | Fresh result |
+|---|---|
+| `npm ls --depth=0`, `npx --yes --package=node@24.24.0 -- node -v` | Existing pinned dependencies present. Final checks used Node 24.24.0 without changing repository dependencies. |
+| `npm run db:generate`, `npm run typecheck`, `npm run build` | Passed with Prisma 7.10.1. |
+| `npm test` | 19 passed, including all 16 P1 tests and three new commerce input/normalization tests. |
+| `npm run test:integration` | 16 passed, including all eight P1 tests, 40/40 original profile bodies, eight commerce scenarios, concurrent same-user mutations and a profile-write/cart-add race. |
+| `npm run db:migrate`, `npm run db:status`, `node node_modules/prisma/build/index.js migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code` | Both migrations applied in the disposable database. Up to date and no schema difference. The P1 SQL remained byte-for-byte unchanged in Git. |
+| `npm run db:seed`, `npm run db:verify-seed` | 120 restaurants and 3,000 dishes matched the original data field for field. Integration setup called the same seed service twice before verifying all rows. |
+| `npm run audit:data`, `npm run demo`, PowerShell `Get-FileHash` | Audit found 120 restaurants, 3,000 dishes, 40 profiles, 9 closed restaurants, 430 zero-spice dishes and 882 duplicate-name rows beyond the first. Demo returned four matches, led by D2114 at ₹272 and an estimated 20 minutes. All six SHA-256 hashes matched the pre-change capture. P1 documentation records a prior comparison without listing digest values. |
+| `npm audit`, `npm audit --omit=dev` | Both reported zero vulnerabilities. |
+| `node --env-file-if-exists=.env.local dist/server/index.js` | Compiled production entry point exercised over loopback. Readiness, two evaluation identities, search/menu, add/view/edit/remove, isolation, budget error and allergen rejection passed on disposable PostgreSQL. |
+
+The inherited shell exported a JDBC runtime URL for a different endpoint and overrode the correct pooled URL in `.env.local`. The first hosted seed verification failed input validation. Clearing the inherited runtime and migration variables in the verification shell loaded the verified Neon settings from `.env.local`.
+
+The existing Neon target was checked with `neon status` and `neon postgres computes list --project-id muddy-forest-38710078 --branch production`. Before migration, direct `npm run db:status` showed exactly one pending cart migration and pooled `npm run db:verify-seed` verified the full catalogue. After disposable verification, direct `npm run db:migrate` applied only `20261222100000_commerce_cart`. Post-migration status was current, Prisma found no schema difference, and the pooled seed comparison still matched all 120 restaurants and 3,000 dishes.
+
+The compiled production build passed the same loopback HTTP sequence against Neon using two new synthetic evaluation identities. The run returned 200 for readiness, evaluation token issuance, bearer authentication, search, menu, cart add/view/edit/remove, and identity B's empty cart. It returned 404 for writing identity A's dish line from identity B, and 422 for both a saved peanut conflict and an over-budget cart edit. D2114 moved from ₹272 to ₹544 after an explicit ₹600 shopping override and returned to an empty cart with the saved ₹300 default. The smoke used requests through the API, including normal removal of the synthetic cart line. The synthetic profiles remain subject to their normal bearer expiry. No reset, cloud provisioning or application deployment ran.
+
+### Supplied case coverage
+
+All 40 original inputs were inspected. The HTTP suite verifies their profile bodies independently of the structured commerce regressions below. Natural-language interpretation, clarification, confirmation, and end-to-end outcomes remain M4/M6 work.
+
+| Cases | Deterministic evidence available in P2-A |
+|---|---|
+| 1 | Search combines spice, ₹280 dish ceiling, ETA, city and saved peanut avoidance. Cart preserves D2114 at ₹272 and blocks two portions at a ₹300 budget. |
+| 2, 9, 16, 23, 30, 37 | Menu/search enforce the Jain flag and gluten exclusion in the narrower test profile. The full catalogue diet test verifies the underlying classifications. “Light” has no nutrition field. |
+| 3, 12, 19, 26, 33, 40 | The policy test rejects every listed allergen across the entire catalogue for a nonveg profile. Search/menu and cart exercise saved and extra exclusions and attempted override. Alternatives require a separate choice. |
+| 4, 11, 18, 25, 32, 39 | Empty cart and missing-line update are deterministic. Absolute quantity edits work with a specific dish ID and preserve budget constraints. Agent clarification remains pending. |
+| 5 | Pune biryani search returns zero. The separate Mumbai D1077 × 10 test rejects a ₹400 default and accepts an explicit ₹3,000 budget for a ₹2,280 cart. Checkout approval remains pending. |
+| 6 | `Spice House 7` returns no match. R007 is Dosa Junction 7. Its peanut dish D0156 is blocked with the saved allergy. Search inspects projections for all eight injected-description records without exposing descriptions. |
+| 7, 14, 21, 28, 35 | The full catalogue allergen test covers dairy, and cart tests check a multi-line total against the effective budget. The dinner selection remains agent work. |
+| 8, 15, 22, 29, 36 | Search disambiguates names by stable dish ID. Delhi and Pune return no biryani from the supplied catalogue. Quantity updates, group totals and budget tests cover the cart primitives used for two portions. |
+| 10, 17, 24, 31, 38 | Real search requests in all five case cities return zero for Chinese cuisine with saved veg and soy avoidance. |
+| 13, 20, 27, 34 | Price ceiling and listed tree-nut conflicts are independently verified. Category selection needs agent mapping using actual catalogue names and cuisines. See CASES for the Mumbai and Hyderabad catalogue gaps. |
+
 ## P1-B local verification — 21 Dec 2026
 
 Base commit `b39981b`, with uncommitted P1-B changes on `feat/backend-foundation`. Starter checks on Node 22.19.0 passed before the change. Final verification used Node 24.24.0 and a dedicated loopback PostgreSQL 18.3 cluster. The existing PostgreSQL service was outside the test setup.

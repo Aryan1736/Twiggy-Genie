@@ -11,14 +11,14 @@ export const cityPoints = {
 } as const;
 
 export const catalogueCity = z.enum(Object.keys(cityPoints) as (keyof typeof cityPoints)[]);
-const city = z.string().trim().max(50).transform(input =>
+export const city = z.string().trim().max(50).transform(input =>
   catalogueCity.options.find(value => value.toLowerCase() === input.toLowerCase())
 ).pipe(catalogueCity);
-const diet = z.enum(['veg', 'jain', 'eggetarian', 'nonveg']);
+export const diet = z.enum(['veg', 'jain', 'eggetarian', 'nonveg']);
 export const catalogueAllergen = z.string().refine(isKnownAllergen);
-const allergens = z.array(z.string().max(64).transform(canonicalAllergen).pipe(catalogueAllergen))
+export const allergens = z.array(z.string().max(64).transform(canonicalAllergen).pipe(catalogueAllergen))
   .max(32).transform(values => [...new Set(values)]);
-const budget = z.number().int().min(0).max(2_147_483_647);
+export const budget = z.number().int().min(0).max(2_147_483_647);
 export const coordinates = z.strictObject({
   lat: z.number().min(-90).max(90),
   lng: z.number().min(-180).max(180)

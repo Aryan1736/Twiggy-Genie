@@ -4,10 +4,14 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
-import { evalInput, profilePatch, restaurantId } from '../shared/http.ts';
+import { evalInput, profilePatch } from '../shared/http.ts';
 import { createAuth } from './auth.ts';
+import { addItem, clearCart, setItemQuantity, viewCart } from './commerce/cart.ts';
+import { getMenu, searchRestaurants } from './commerce/catalogue.ts';
+import { placeOrder, previewOrder } from './commerce/checkout.ts';
+import { systemClock, type Clock } from './commerce/lifecycle.ts';
+import { cancelOrder, trackOrder } from './commerce/orders.ts';
 import type { Config } from './config.ts';
-import { blockReason, etaMinutes, restaurantForAgent } from './domain/policy.ts';
 import { ApiError, errorHandler } from './errors.ts';
 import { profileDto, updateProfile } from './profiles.ts';
 
@@ -23,7 +27,7 @@ function limitRequests(limit: number) {
   });
 }
 
-export function createApp(db: PrismaClient, config: Config, log = console.info) {
+export function createApp(db: PrismaClient, config: Config, log = console.info, clock: Clock = systemClock) {
   const app = express();
   const auth = createAuth(db, config);
 
@@ -60,9 +64,18 @@ export function createApp(db: PrismaClient, config: Config, log = console.info) 
     res.status(status).end();
   }
 
+  function protectAuthenticatedWrite(req: Request, res: Response, next: NextFunction) {
+    if (req.get('authorization') === undefined) return protectBrowserWrite(req, res, next);
+    next();
+  }
+
   app.get('/health', async (_req, res) => {
     try {
-      await db.restaurant.findFirst({ select: { id: true } });
+      await Promise.all([
+        db.restaurant.findFirst({ select: { id: true } }),
+        db.cart.findFirst({ select: { id: true } }),
+        db.order.findFirst({ select: { id: true } })
+      ]);
       res.json({ status: 'ok' });
     } catch {
       res.status(503).json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'Database unavailable.' } });
@@ -87,31 +100,54 @@ export function createApp(db: PrismaClient, config: Config, log = console.info) 
     const user = await auth.authenticate(req);
     res.json({ id: user.id, kind: user.kind, ...(user.email ? { email: user.email } : {}), profile: profileDto(user.profile) });
   });
-  app.patch('/api/me/profile', (req, res, next) => {
-    if (req.get('authorization') === undefined) return protectBrowserWrite(req, res, next);
-    next();
-  }, jsonOnly, json, async (req, res) => {
+  app.patch('/api/me/profile', protectAuthenticatedWrite, jsonOnly, json, async (req, res) => {
     const user = await auth.authenticate(req);
     res.json({ profile: profileDto(await updateProfile(db, user.id, profilePatch.parse(req.body))) });
   });
+  app.get('/api/restaurants', async (req, res) => {
+    const { id } = await auth.authenticate(req);
+    res.json(await searchRestaurants(db, id, req.query));
+  });
   app.get('/api/restaurants/:id/menu', async (req, res) => {
-    const { profile } = await auth.authenticate(req);
-    const restaurant = await db.restaurant.findUnique({
-      where: { id: restaurantId.parse(req.params.id) },
-      include: { dishes: { orderBy: { id: 'asc' } } }
-    });
-    if (!restaurant) throw new ApiError(404, 'NOT_FOUND', 'Restaurant not found.');
-    if (restaurant.city !== profile.city) throw new ApiError(422, 'OUTSIDE_CITY', 'Restaurant is outside your city.');
-    if (!restaurant.is_open) throw new ApiError(409, 'CLOSED', 'Restaurant is closed.');
-    const policyProfile = profileDto(profile);
-    const dishes = restaurant.dishes.filter(dish =>
-      !blockReason(policyProfile, restaurant, dish) && (profile.budget === null || dish.price <= profile.budget)
-    ).map(dish => {
-      const { id, restaurant_id, name, veg_type, jain_friendly, allergens, price, prep_minutes, rating, spice_level } = dish;
-      return { id, restaurant_id, name, veg_type, jain_friendly, allergens, price,
-        prep_minutes, rating, spice_level, eta_minutes: etaMinutes(restaurant, profile, prep_minutes) };
-    });
-    res.json({ restaurant: restaurantForAgent(restaurant), dishes });
+    const { id } = await auth.authenticate(req);
+    res.json(await getMenu(db, id, req.params.id, req.query));
+  });
+  app.get('/api/cart', async (req, res) => {
+    const { id } = await auth.authenticate(req);
+    res.json(await viewCart(db, id));
+  });
+  app.post('/api/cart/items', protectAuthenticatedWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticate(req);
+    res.json(await addItem(db, id, req.body));
+  });
+  app.patch('/api/cart/items/:dishId', protectAuthenticatedWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticate(req);
+    res.json(await setItemQuantity(db, id, req.params.dishId, req.body));
+  });
+  app.delete('/api/cart/items/:dishId', protectAuthenticatedWrite, async (req, res) => {
+    const { id } = await auth.authenticate(req);
+    res.json(await setItemQuantity(db, id, req.params.dishId, { quantity: 0 }));
+  });
+  app.delete('/api/cart', protectAuthenticatedWrite, async (req, res) => {
+    const { id } = await auth.authenticate(req);
+    res.json(await clearCart(db, id));
+  });
+  app.post('/api/cart/preview', protectAuthenticatedWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticate(req);
+    res.json(await previewOrder(db, id, req.body, clock));
+  });
+  app.post('/api/orders', protectAuthenticatedWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticate(req);
+    const result = await placeOrder(db, id, req.body, clock);
+    res.status(result.status === 'CONFIRMATION_REQUIRED' ? 202 : 201).json(result);
+  });
+  app.get('/api/orders/:id', async (req, res) => {
+    const { id } = await auth.authenticate(req);
+    res.json(await trackOrder(db, id, req.params.id, clock));
+  });
+  app.post('/api/orders/:id/cancel', protectAuthenticatedWrite, async (req, res) => {
+    const { id } = await auth.authenticate(req);
+    res.json(await cancelOrder(db, id, req.params.id, clock));
   });
   app.use(() => { throw new ApiError(404, 'NOT_FOUND', 'Route not found.'); });
   app.use(errorHandler);

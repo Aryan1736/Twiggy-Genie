@@ -1,14 +1,15 @@
 # Twiggy Genie architecture
 
-Phase P1-B implements the Express API, catalogue policies and PostgreSQL shown below. The following diagram describes the target architecture for later phases.
+The P1 foundation and P2 commerce API use the following architecture.
 
 ```mermaid
 flowchart LR
   Client[Browser or eval client] --> API[Express API]
   API --> Auth[Session and bearer verification]
-  API --> Menu[Profile-based menu policy]
+  API --> Commerce[Shared discovery, cart and checkout services]
   Auth --> Prisma[Prisma and pg]
-  Menu --> Prisma
+  Commerce --> Policy[Diet, allergens, budget and ETA]
+  Commerce --> Prisma
   Prisma --> DB[(PostgreSQL)]
   Seed[Validated original JSON seed] --> Prisma
 ```
@@ -17,17 +18,37 @@ flowchart LR
 
 Signup hashes the password with Argon2id and inserts the account, profile and session atomically. Login checks the stored Argon2id hash and creates a new session. The server returns a cookie with an opaque value. In production it uses the `__Host-` prefix, `Path=/`, Secure, HttpOnly and SameSite=Lax. Cookie writes require a custom header and check Origin when present. The API is same-origin and provides no cross-origin credential support. [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) · [OWASP CSRF prevention](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)
 
-Session cookies and evaluation tokens use 32 random bytes. Database lookup uses SHA-256 digests. Expired credentials are rejected. Logout removes the presented session. Session expiry defaults to seven days and evaluation token expiry to one day. Profile updates derive the owner from that credential and lock only the owner's profile while updating. Defaults are configurable for local and evaluation use.
+Session cookies and evaluation tokens use 32 random bytes. Database lookup uses SHA-256 digests. Expired credentials are rejected. Logout removes the presented session. Session expiry defaults to seven days and evaluation token expiry to one day. Profile updates derive the owner from the credential and share a per-user write lock with cart mutations. Defaults are configurable for local and evaluation use.
 
 The migration includes unique emails and digests, user foreign keys, city and dietary enums, whole-INR integer prices and budgets, timestamp fields with time zones, and catalogue value checks. The seed preserves source coordinates, IDs, availability and description text. Menu responses expose an allowlist of restaurant and dish properties. In-process rate limits apply per IP for one service instance. Request logs record a generated request ID, HTTP status and timing. Bodies, paths, credentials and database errors are excluded from request logs.
 
 Coordinates provided explicitly carry the `provided` source. For city-only profiles or addresses without coordinates, `city_default` denotes a simulator point. No address geocoding occurs. City points are Bengaluru (12.9716, 77.5946), Mumbai (19.0760, 72.8777), Delhi (28.6139, 77.2090), Hyderabad (17.3850, 78.4867), Pune (18.5204, 73.8567) and Chennai (13.0827, 80.2707). Menu ETA adds the dish prep time to estimated travel time at 20 km/h, rounded up to whole travel minutes.
 
+## Commerce services and PostgreSQL transactions
+
+Express obtains the authenticated user ID and delegates to `searchRestaurants`, `getMenu`, `viewCart`, `addItem`, `setItemQuantity` or `clearCart`. Inputs are parsed by the service using shared schemas, so an MCP adapter can reuse the same validation and domain rules. Discovery reads the profile, selects at most 101 restaurant rows and uses one bounded dish query for candidate restaurants. A city over 100 candidates or a filtered menu over 100 rows fails explicitly. The supplied catalogue has 20 restaurants per city and 25 dishes each. Restaurant descriptions are excluded from discovery queries and outputs. Sources of freshness are the persisted profile and imported catalogue snapshot.
+
+`Cart` has a unique owner, optional restaurant and budget override, and a revision. `CartItem` has one row per cart and dish. Its foreign keys use the same restaurant ID for both parents, so an inconsistent dish/cart pairing cannot reach the database. The migration adds the tables, an index on the catalogue's dish/restaurant pair for the foreign key, and constraints for quantity, version and budget. Totals are derived from current menu prices and quantities. Cart eligibility uses the same policy as menu discovery. Existing affected items remain visible with warning codes after a profile edit and can be reduced or removed.
+
+Every profile or cart write starts a Read Committed transaction and acquires the same transaction-scoped advisory lock keyed by authenticated user ID. Lock order is user first, followed by profile/cart reads, line and header writes, then commit. First-cart creation, validation, line writes and version changes are atomic. A waiting transaction reads the latest committed profile and cart after it acquires the lock. Cart views use Repeatable Read so header, profile and lines form one snapshot. Different users transact independently, except in the harmless event of a hash collision that serializes their writes. Catalogue import is out of band and insert-and-verify only. [PostgreSQL explicit locking](https://www.postgresql.org/docs/current/explicit-locking.html) · [Neon connection pooling](https://neon.com/docs/connect/connection-pooling)
+
+## Checkout and order lifecycle
+
+`previewOrder` and `placeOrder` reuse `withUserWrite`, `readCartState`, `cartSnapshot` and the cart's validation. Each preview generates a fresh 32-byte opaque ID and stores its SHA-256 digest. The `CheckoutConfirmation` row binds the owner, cart ID and revision, five-minute expiry, stage and digest of a canonical server snapshot. The snapshot includes dish IDs and quantities, prices, total, effective budget, restaurant details, the profile revision, diet, allergens and delivery location. Profile writes increment a revision so restoring prior values does not reactivate a preview. Accounts require a saved address. Evaluation users may use their saved simulation point.
+
+Placement acquires the per-user transaction lock, checks the owned credential, takes shared PostgreSQL row locks on its catalogue rows in dish-ID order, and then reads the cart, profile and policy inputs. The snapshot includes the catalogue rows' `xmin` version markers. A committed edit followed by restoration invalidates the earlier snapshot, even when the visible fields match. The locks hold the validated catalogue rows through checkout commit. An approval that expires while waiting fails when evaluated under the transaction lock. [PostgreSQL row locking](https://www.postgresql.org/docs/18/explicit-locking.html) · [PostgreSQL row versions](https://www.postgresql.org/docs/18/ddl-system-columns.html)
+
+A high-value first approval consumes step 1 and inserts a distinct step 2 in the same transaction with the original expiry. Final placement persists the order, copies the line data, records PLACED, consumes the final credential and clears the purchased cart in one commit. Unique constraints on the final credential and on cart ID plus revision protect the logical checkout. A retry of that final credential exposes only the owned order reference with the consumed error. Order items use stored IDs, names, quantities and unit prices and have an update-blocking trigger. They have no live catalogue relationship. This preserves the sale snapshot through catalogue changes.
+
+At placement the simulator stores its scheduled timestamps. ACCEPTED falls two seconds after PLACED and PREPARING follows at five seconds. Dispatch and delivery follow using one wall-clock second per simulated minute of preparation and travel, with a minimum of one second per segment. Tracking and cancellation take the same owner lock and append all due intermediate events before returning. A restarted process can materialize the same history from the persisted timestamps. Cancellation is allowed before dispatch and recorded as a terminal event. A repeated cancellation returns the original result. A rejected late cancellation still persists previously due progression. [Prisma transactions](https://www.prisma.io/docs/orm/prisma-client/queries/transactions)
+
+The backend enforces the stages and accepts the exact checkout snapshot. In P4 the host must use two separate explicit user messages for a high-value order. It must bind each message to the pending user, preview and approval stage, use it once and keep both credentials out of model context.
+
 ## Persistent database
 
 Neon hosts PostgreSQL for project `muddy-forest-38710078` on its `production` database branch. The service stays a long-running Node.js Express process, with one Prisma client and one `pg` pool per process. The pool uses Neon's pooled endpoint from `DATABASE_URL`. Imports use the same application URL. Prisma CLI uses `DATABASE_URL_UNPOOLED` for migrate deploy and status so migration locking can use a direct session. Runtime TLS verifies the certificate and hostname for Neon-issued URLs, and the driver enables channel binding. [Neon secure connections](https://neon.com/docs/connect/connect-securely) · [Prisma PostgreSQL connections](https://www.prisma.io/docs/orm/v7/core-concepts/supported-databases/postgresql)
 
-The CLI's ignored `.neon` file pins the database target and the tracked `neon.ts` declares the Postgres-only service policy. The CLI refreshes the ignored `.env.local` on deploy. Process environment values take precedence. A measured Neon connection exceeded the original three-second connection limit. The pool now allows up to 15 seconds to connect or acquire a client, retains a five-second query timeout, and allows the seed transaction up to 15 seconds to start. Request readiness queries a migrated catalogue table. Graceful server shutdown stops accepting traffic, lets active requests finish and disconnects Prisma's pool.
+The CLI's ignored `.neon` file pins the database target and the tracked `neon.ts` declares the Postgres-only service policy. The CLI can refresh the ignored `.env.local`. Process environment values take precedence. A measured Neon connection exceeded the original three-second connection limit. The pool now allows up to 15 seconds to connect or acquire a client, retains a five-second query timeout, and allows the seed transaction up to 15 seconds to start. Readiness queries the catalogue, cart and order tables. Graceful server shutdown stops accepting traffic, lets active requests finish and disconnects Prisma's pool.
 
 ## Target architecture
 
@@ -53,9 +74,9 @@ Keep one TypeScript service for the API, agent, MCP server and simulator. Deploy
 | Users, profiles and credentials | Separate real accounts and fresh eval users. Persist city, address, coordinates and their source, diet, allergens and optional budget. Bind sessions and token digests to user IDs. |
 | Restaurants and dishes | Preserve R and D IDs. Foreign key dishes.restaurant_id. Index city and restaurant ID. Keep raw descriptions out of agent outputs. |
 | Cart and lines | One active cart per user, version incremented on edits. Store dish ID and positive quantity. Start with one restaurant per cart. Ask before switching. |
-| Preview | User ID, cart ID and version, amount, address and profile revision, expiry, approval step and consumed timestamp. Expire after five minutes as a project choice. |
-| Orders and lines | Owner, unique preview reference, address, immutable items and price snapshots, ETA and timestamps. Check ownership on every read and write. |
-| Order events | Persist PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED. Stop progression on cancellation. Resume after process restart. |
+| Checkout confirmation | Credential digest, owner, cart ID and version, canonical snapshot digest, approval stage and optional parent, expiry and consumption timestamps. |
+| Orders and lines | Owner, unique final confirmation and cart revision, address, delivery coordinates, profile policy, budget, immutable item and price snapshots, ETA and scheduled timestamps. |
+| Order events | Persist individual transitions from PLACED through delivery or cancellation. The order and status pair is unique. |
 
 ## Decisions to test
 

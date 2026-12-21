@@ -22,7 +22,9 @@ Parallel agents must use separate branches and preferably separate Git worktrees
 |---|---|---|---|
 | P1-B | Dec 21 | Codex | DB migrations, repeatable seed, auth, eval token, isolation tests, health |
 | P1-W | Dec 21 | Anti | Responsive mock workspace, typed adapter, build passes |
-| P2 | Dec 22 | Codex | Commerce filters, cart edits, guardrails, preview/checkout transaction, simulator tests |
+| P2-A | Dec 22 | Codex | Search, menus, cart edits, policy and budget, isolated PostgreSQL verification |
+| P2-B | Dec 22 | Codex | Preview, confirmations, transactional placement, tracking and cancellation |
+| P2-R / P2-M | After P2-B | Codex / Human | Review checkout concurrency, expiry and replay, ownership, rollback, lifecycle boundaries and regressions before owner-approved Git integration |
 | P3 | Dec 23 | Codex | Remote MCP eight tools, real Inspector test, auth/replay tests, early deployment |
 | P4 | Dec 24 | Both | Real agent via MCP, consent state, frozen web contract, streaming UI, multi-turn tests |
 | P5 | Dec 25 | Both | All 40 evals, fixes, live tracking, optional low-risk bonus |
