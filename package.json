@@ -1,0 +1,12 @@
+{
+  "name": "twiggy-genie",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "audit:data": "node scripts/audit.ts",
+    "demo": "node scripts/demo.ts",
+    "test": "node --test tests/policy.test.ts"
+  }
+}
