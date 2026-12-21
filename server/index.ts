@@ -13,7 +13,8 @@ function start() {
   }
 
   const db = createDb(config.DATABASE_URL);
-  const server = createApp(db, config).listen({ port: config.PORT, host: config.HOST }, () => {
+  const host = config.HOST ?? (config.NODE_ENV === 'production' ? undefined : '127.0.0.1');
+  const server = createApp(db, config).listen({ port: config.PORT, host }, () => {
     console.info(JSON.stringify({ event: 'listening', port: config.PORT }));
   });
   server.on('error', async () => {

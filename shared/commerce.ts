@@ -36,6 +36,12 @@ export const addCartItem = z.strictObject({
   budget: budget.optional()
 });
 
+export const replaceCartItem = z.strictObject({
+  dish_id: dishId,
+  replacement_dish_id: dishId,
+  quantity: addCartItem.shape.quantity
+});
+
 export const setCartQuantity = z.strictObject({
   quantity: z.number().int().min(0).max(maxCartQuantity),
   budget: budget.nullable().optional()

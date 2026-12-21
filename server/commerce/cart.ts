@@ -1,4 +1,4 @@
-import { addCartItem, maxCartQuantity, setCartQuantity } from '../../shared/commerce.ts';
+import { addCartItem, maxCartQuantity, replaceCartItem, setCartQuantity } from '../../shared/commerce.ts';
 import { dishId } from '../../shared/http.ts';
 import { blockReason, etaMinutes, reviewTotal } from '../domain/policy.ts';
 import { ApiError, unauthenticated } from '../errors.ts';
@@ -133,6 +133,34 @@ export function setItemQuantity(db: PrismaClient, userId: string, id: unknown, i
       version: { increment: 1 }, budget_override: emptied ? null : override,
       ...(emptied ? { restaurant_id: null } : {})
     } });
+    return cartSnapshot(await readCartState(tx, userId));
+  });
+}
+
+export function replaceItem(db: PrismaClient, userId: string, input: unknown) {
+  const { dish_id, replacement_dish_id, quantity } = replaceCartItem.parse(input);
+  return withUserWrite(db, userId, async tx => {
+    const { profile, cart } = await readCartState(tx, userId);
+    if (!cart?.restaurant || !cart.items.some(line => line.dish_id === dish_id)) {
+      throw new ApiError(404, 'NOT_FOUND', 'Cart item not found.');
+    }
+    if (cart.items.some(line => line.dish_id === replacement_dish_id)) {
+      throw new ApiError(409, 'CART_CONFLICT', 'Replacement dish is already in your cart. Edit its quantity separately.');
+    }
+    const dish = await tx.dish.findUnique({ where: { id: replacement_dish_id } });
+    if (!dish) throw new ApiError(404, 'NOT_FOUND', 'Dish not found.');
+    if (dish.restaurant_id !== cart.restaurant.id) {
+      throw new ApiError(409, 'CART_CONFLICT', 'Replacement dish must be from the current restaurant.');
+    }
+    ensureOrderable(profile, cart.restaurant, [
+      ...cart.items.filter(line => line.dish_id !== dish_id), { dish, quantity }
+    ], cart.budget_override);
+
+    await tx.cartItem.delete({ where: { cart_id_dish_id: { cart_id: cart.id, dish_id } } });
+    await tx.cartItem.create({
+      data: { cart_id: cart.id, dish_id: dish.id, restaurant_id: dish.restaurant_id, quantity }
+    });
+    await tx.cart.update({ where: { id: cart.id }, data: { version: { increment: 1 } } });
     return cartSnapshot(await readCartState(tx, userId));
   });
 }
