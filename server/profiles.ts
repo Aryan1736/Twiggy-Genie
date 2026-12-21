@@ -1,5 +1,7 @@
 import type { PrismaClient, Profile } from './generated/prisma/client.ts';
 import { cityPoints, type ProfileInput, type ProfilePatch } from '../shared/http.ts';
+import { withUserWrite } from './commerce/user-transaction.ts';
+import { unauthenticated } from './errors.ts';
 
 export function profileData(input: ProfileInput) {
   return {
@@ -24,13 +26,12 @@ export function profileDto(profile: Profile) {
 }
 
 export function updateProfile(db: PrismaClient, userId: string, patch: ProfilePatch) {
-  return db.$transaction(async tx => {
-    // The first update acquires the row lock and returns the latest location.
-    const current = await tx.profile.update({
+  return withUserWrite(db, userId, async tx => {
+    const current = await tx.profile.findUnique({
       where: { user_id: userId },
-      data: { updated_at: new Date() },
       select: { city: true, address: true }
     });
+    if (!current) throw unauthenticated();
     const city = patch.city ?? current.city;
     const addressChanged = patch.address !== undefined && patch.address !== current.address;
     const locationChanged = city !== current.city || addressChanged;
@@ -38,6 +39,7 @@ export function updateProfile(db: PrismaClient, userId: string, patch: ProfilePa
     const updateLocation = patch.coordinates !== undefined || locationChanged;
     return tx.profile.update({ where: { user_id: userId }, data: {
       city, diet: patch.diet, allergens: patch.allergens, budget: patch.budget, address: patch.address,
+      revision: { increment: 1 },
       ...(updateLocation ? {
         ...coordinates, coordinate_source: patch.coordinates ? 'provided' : 'city_default'
       } : {})

@@ -38,7 +38,7 @@ export function dietAllows(diet: Profile['diet'], dish: Dish) {
 }
 
 // A request can add restrictions, never erase saved ones. Call again at checkout.
-export function blockReason(p: Profile, r: Restaurant, d: Dish, extraAllergens: string[] = []) {
+export function blockReason(p: Pick<Profile, 'city' | 'diet' | 'allergens'>, r: Pick<Restaurant, 'id' | 'city' | 'is_open'>, d: Dish, extraAllergens: string[] = []) {
   if (r.id !== d.restaurant_id) return 'MENU_MISMATCH';
   if (p.city !== r.city) return 'OUTSIDE_CITY';
   if (r.is_open !== true) return 'CLOSED';
@@ -52,22 +52,25 @@ export function blockReason(p: Profile, r: Restaurant, d: Dish, extraAllergens: 
 }
 
 // Only return fields needed for discovery. Never forward free-text descriptions to the model.
-export function restaurantForAgent(r: Restaurant) {
+export function restaurantForAgent(r: Omit<Restaurant, 'description' | 'open_hours'> & Partial<Pick<Restaurant, 'description' | 'open_hours'>>) {
   const { id, name, city, cuisine, rating, price_band, is_open } = r;
   return { id, name, city, cuisine, rating, price_band, is_open };
 }
 
-export function etaMinutes(from: Point, to: Point, prep: number) {
+export function distanceKm(from: Point, to: Point) {
   for (const point of [from, to]) {
     if (!Number.isFinite(point.lat) || Math.abs(point.lat) > 90 ||
         !Number.isFinite(point.lng) || Math.abs(point.lng) > 180) throw new RangeError('Invalid point');
   }
-  if (!Number.isFinite(prep) || prep < 0) throw new RangeError('Invalid prep time');
   const rad = Math.PI / 180;
   const h = Math.sin((to.lat - from.lat) * rad / 2) ** 2 +
     Math.cos(from.lat * rad) * Math.cos(to.lat * rad) * Math.sin((to.lng - from.lng) * rad / 2) ** 2;
-  const km = 2 * 6371 * Math.asin(Math.sqrt(Math.min(1, h)));
-  return prep + Math.ceil(km * 60 / 20); // simulator assumption: 20 km/h
+  return 2 * 6371 * Math.asin(Math.sqrt(Math.min(1, h)));
+}
+
+export function etaMinutes(from: Point, to: Point, prep: number) {
+  if (!Number.isFinite(prep) || prep < 0) throw new RangeError('Invalid prep time');
+  return prep + Math.ceil(distanceKm(from, to) * 60 / 20); // simulator assumption: 20 km/h
 }
 
 // Input must be the full total recomputed by the server, in whole rupees.

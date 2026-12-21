@@ -4,11 +4,13 @@ import { ZodError } from 'zod';
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly details?: Record<string, string>;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details?: Record<string, string>) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -42,5 +44,7 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, _req, res, nex
     console.error(JSON.stringify({ event: 'request_error', request_id: res.locals.requestId }));
     failure = new ApiError(500, 'INTERNAL_ERROR', 'Request failed.');
   }
-  res.status(failure.status).json({ error: { code: failure.code, message: failure.message } });
+  res.status(failure.status).json({ error: {
+    code: failure.code, message: failure.message, ...(failure.details ? { details: failure.details } : {})
+  } });
 };

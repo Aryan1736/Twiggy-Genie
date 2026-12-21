@@ -1,6 +1,14 @@
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from './generated/prisma/client.ts';
 
+const schemas = new WeakMap<PrismaClient, string>();
+
+export function databaseSchema(db: PrismaClient) {
+  const schema = schemas.get(db);
+  if (schema === undefined) throw new Error('Database client must be created with createDb.');
+  return schema;
+}
+
 export function createDb(connectionString: string) {
   const url = new URL(connectionString);
   const schema = url.searchParams.get('schema') ?? 'public';
@@ -12,5 +20,7 @@ export function createDb(connectionString: string) {
     connectionString: url.href, connectionTimeoutMillis: 15_000, query_timeout: 5_000,
     enableChannelBinding: true
   }, { schema, onPoolError: () => console.error(JSON.stringify({ event: 'database_pool_error' })) });
-  return new PrismaClient({ adapter });
+  const db = new PrismaClient({ adapter });
+  schemas.set(db, schema);
+  return db;
 }

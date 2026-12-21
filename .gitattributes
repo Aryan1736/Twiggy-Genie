@@ -1,0 +1,2 @@
+# Keep the already-applied checkout migration byte-for-byte identical on checkout.
+prisma/migrations/20261222110000_checkout_orders/migration.sql -text whitespace=cr-at-eol

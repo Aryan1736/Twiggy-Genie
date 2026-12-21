@@ -1,10 +1,10 @@
-import { createHash, randomBytes } from 'node:crypto';
 import { Prisma, type PrismaClient } from './generated/prisma/client.ts';
 import { argon2id, hash, verify } from 'argon2';
 import { parseCookie } from 'cookie';
 import type { CookieOptions, Request } from 'express';
 import { loginInput, signupInput, type ProfileInput } from '../shared/http.ts';
 import type { Config } from './config.ts';
+import { createCredential, digest } from './credentials.ts';
 import { ApiError, invalidCredentials, unauthenticated } from './errors.ts';
 import { profileData } from './profiles.ts';
 
@@ -16,15 +16,6 @@ function authenticatedUser(credential: Prisma.SessionGetPayload<{ select: typeof
   const user = credential?.user;
   if (!user?.profile) throw unauthenticated();
   return { ...user, profile: user.profile };
-}
-
-function digest(raw: string) {
-  return createHash('sha256').update(raw).digest('hex');
-}
-
-function createCredential(ttl: number) {
-  const raw = randomBytes(32).toString('base64url');
-  return { raw, data: { digest: digest(raw), expires_at: new Date(Date.now() + ttl * 1000) } };
 }
 
 export function createAuth(db: PrismaClient, config: Config) {
