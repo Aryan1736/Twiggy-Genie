@@ -31,3 +31,6 @@ Create a new public repo after unlock. Review staged files and keep secrets out 
 ## AI usage log
 
 - 21 Dec 2026 · ChatGPT / Codex examined the v1 archive, drafted the initial policy module, test cases, audit, demo and development notes. Node ran the local checks. Human review and integration are pending.
+
+## Contributor workflow
+Start with [AGENTS.md](AGENTS.md), then [current status](docs/STATUS.md), [requirements](docs/REQUIREMENTS.md), [decisions](docs/DECISIONS.md), [contracts](docs/CONTRACTS.md), [workflow](docs/WORKFLOW.md), [testing](docs/TESTING.md), [AI log](docs/AI_LOG.md) and [submission checklist](docs/SUBMISSION.md). These are planning documents, not evidence of completed features. Human approval is required for proposed decisions and contract changes.
