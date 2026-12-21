@@ -118,14 +118,74 @@ Both dish IDs use the `Ddddd` format. Additional fields, including ownership, pr
 
 ### P4 client boundary
 
-Use the real MCP client for commerce. The current verifier resolves the user attached to a bearer record and therefore supports an account-bound record. The only production issuance endpoint creates a separate evaluation user. P4 needs a reviewed server-only issuer that authenticates the account session, issues a short-lived bearer for the existing account owner and retains it in trusted state. Define lifecycle and revocation before shipping. Keep the token out of the browser and model context.
+Genie authenticates an existing account session. A fresh scoped account bearer lives in the host during a connected turn and authenticates every HTTP request to the same `/mcp` listener. The existing evaluation endpoint still creates its own isolated user. Account bearers are for MCP. Account REST access uses the session cookie. [Credential issuance and execution limits](../ARCHITECTURE.md#genie-foundation)
 
-Treat returned catalogue names and address strings as untrusted data. Build model-facing summaries and traces from explicitly allowed fields. Keep the bearer and both confirmation credentials out of prompts, history, UI events and logs. Bind approval to the authenticated user, conversation, preview and cart revision. Each stage must consume a separate explicit user message after its prompt. Clear pending approval on an edit, changed checkout details, rejection or expiry. Never derive consent from generated booleans or retries. Preserve task-specific diet, allergen and budget limits across turns. Ask before destructive edits, restaurant switches and ambiguous substitutions. Apply a shopping budget increase only with explicit user permission.
+The provider may propose `search_restaurants`, `get_menu`, `view_cart` and `track_order`. The host parses proposals, intersects discovery filters with saved and task restrictions and applies explicit projections. It derives a candidate cart or cancellation action from the user's text and authoritative MCP results. Gemini may return an exact proposal for that candidate. Checkout credentials, account bearer, cookie, private delivery details and raw diagnostics stay in server-owned state. The model can neither create nor advance consent.
+
+Authenticated actions support checkout preview, consent, final recovery, explicit shopping constraints, add, edit and cancel. `constraints` replaces the task-only settings. The saved restrictions apply regardless of task settings. For an add, the separate `shopping_budget` field can set the existing MCP cart override. `max_dish_price` restricts individual dishes and search inputs can further narrow discovery. No discovery filter raises the cart's spending limit. Optional cuisine, dish, quantity and substitutions record user preferences for P4-B. A replacement action identifies the exact source and target dish. A cross-restaurant action returns `CART_CONFLICT`. Clearing requires its own explicit action.
+
+`consent` supplies the public `preview_id`, random `prompt_id` and stage from the current event. The public references identify what the user saw. They carry no MCP authority. The server accepts whole-message `yes`, `confirm`, `place this order`, `no`, `reject`, or `do not place the order`, ignoring case, outer whitespace and one terminal period or exclamation mark. Conditional, combined and unrelated responses prompt clarification. An explicit cart action can follow separately. A duplicate HTTP message ID returns its settled receipt, and a changed body or conversation gives `MESSAGE_CONFLICT`. Poll in-progress messages with the recovery GET route. Explicit final recovery uses `recover`, the pending `preview_id`, and a fresh HTTP message ID. It reuses the original checkout credential internally.
 
 ## Shared DTOs (proposed)
 Profile: city,diet,allergens,budget?,address?,coordinates?,coordinate_source. Dish: id,restaurant_id,name,veg_type,jain_friendly,allergens,price,prep_minutes,rating,spice_level,eta_minutes. Cart: id,version,restaurant_id?,items[{dish,quantity,line_total}],total,budget?,eta_minutes?,warnings[]. Preview and order use the P2-B shapes above. Dates ISO UTC; money INR integer; ETA minutes; IDs opaque except catalogue R/D IDs.
 
 Errors: {error:{code,message,details?}}; stable codes UNAUTHENTICATED, NOT_FOUND (including other user's resources), INVALID_INPUT, CLOSED, DIET_CONFLICT, ALLERGEN_CONFLICT, ALLERGEN_UNKNOWN, OUTSIDE_CITY, MENU_MISMATCH, BUDGET_EXCEEDED, CART_CONFLICT, EMPTY_CART, PREVIEW_EXPIRED, PREVIEW_STALE, PREVIEW_USED, CONFIRMATION_REQUIRED, CANNOT_CANCEL. HTTP 400/401/404/409/422 as appropriate; MCP tool errors use SDK-compatible error result. Never leak stack traces.
 
-## Chat stream
-Proposed SSE event types: message_delta {text}, tool_start {call_id,name}, tool_end {call_id,name,summary,status}, cart {cart}, preview {preview_summary,approval_step}, order {order}, error {code,message}, done {conversation_id}. Do not send secret confirmation IDs to UI unless needed by approved design. UI renders authoritative snapshots, not guessed totals; handle disconnect/retry without replaying writes. Adapter mock states clearly marked. Freeze schema and add contract tests before switching adapter.
+## Chat API
+
+Use the normal-account session cookie and same-origin `fetch`. Both POST routes require JSON and `X-Twiggy-CSRF: 1`. If present, `Origin` must match the configured app origin. Foreign and absent resources return the same `404 NOT_FOUND`. Evaluation bearers continue to work on the existing commerce and MCP routes. A chat eval harness can sign up one synthetic normal account per case and reuse its cookie for chat and REST. Genie uses that account's identity for MCP.
+
+| Request | Response |
+|---|---|
+| `POST /api/genie/conversations` with `{}` | `201 {id,updated_at}` |
+| `GET /api/genie/conversations?limit=12&cursor=…` | `200 {conversations:[{id,updated_at,phase}],next_cursor}`, newest update first. Pass the cursor back unchanged. Refresh the first page when an update moves a conversation. |
+| `GET /api/genie/conversations/:id?limit=20&before=…` | `200 {id,updated_at,phase,preview,recovery_preview_id?,clarification,constraints,turns,next_before}`. The latest page comes first, and its turns are in ascending sequence. Pass `next_before` to load and prepend earlier turns. |
+| `POST /api/genie/conversations/:id/messages` | Body `{message_id,text,reply_to?,action?}`. Accepted and settled duplicate turns return `200 text/event-stream`. Busy or conflicting requests return JSON `409`. |
+| `GET /api/genie/conversations/:id/messages/:message_id` | `200` settled turn or `202` processing turn with `Retry-After: 2`. This reads receipts and can settle expired claims without dispatching commerce. |
+
+Page limits are 1–50. A turn DTO is `{conversation_id,message_id,sequence,message,status,events}`, with `status` either `processing` or `settled`. Create a UUID once per submission with `crypto.randomUUID()` and keep its original payload until it settles. Text is limited to 2,000 characters and JSON bodies to 16 KiB.
+
+### SSE events
+
+Use streaming `fetch` and a UTF-8 SSE parser that handles blank-line-delimited records across chunk boundaries. Check status and content type before parsing. Ignore comment heartbeats. The `data` line contains a JSON `ChatFrame`, with zero-based `index`. The SSE `id` matches `data.id`. [SSE framing reference](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events)
+
+```text
+id: 25f22ce1-f407-4b4d-9c25-2df44d48ba22:2:tool_started
+event: tool_started
+data: {"id":"25f22ce1-f407-4b4d-9c25-2df44d48ba22:2:tool_started","conversation_id":"663c4787-7458-4dd4-927c-7cbec20d58cb","message_id":"25f22ce1-f407-4b4d-9c25-2df44d48ba22","index":2,"event":{"type":"tool_started","name":"edit_cart","call_id":"call-2","input":{"action":"set_quantity","dish_id":"D2114","quantity":2}}}
+
+```
+
+| `event.type` | Payload |
+|---|---|
+| `turn_started` | A durable claim or receipt exists for the message. |
+| `tool_started` | `name,call_id,input`. Input contains allowlisted IDs, numeric filter fields or edit fields. |
+| `tool` | `name,call_id,outcome,duration_ms,code?,result?`. Outcomes are `success`, `rejected` and `uncertain`. Pair traces within a message by call ID. Older receipts may omit the call ID and start event. |
+| `assistant`, `clarification` | `text` from a completed provider step or trusted handler. Text is delivered intact after settlement. |
+| `usage` | `requests,duration_ms,input_tokens?,output_tokens?`. Omitted counters are unknown. |
+| `suggestions` | `dishes` with bounded catalogue matches, prices and estimated ETA. |
+| `cart` | Actual `cart` DTO with version, quantities, prices, total, effective budget, ETA and warnings. |
+| `preview`, `high_value_approval` | `preview` with cart, owner delivery address, expiry, public preview and prompt IDs, `approval_step` and `confirmations_required`. Render the high-value event as a second approval request. |
+| `order` | Owned simulated `order` DTO with actual order ID, items, totals and lifecycle status. |
+| `error` | `code,message,outcome`. Known rejection and uncertain outcome are distinct. |
+| `done` | `message_id`. Last event of a durably settled receipt. |
+
+### Approval, cart state and reconnect
+
+For each approval or rejection, send a new `message_id`, the user's `text`, and `reply_to: {preview_id,prompt_id,stage}` copied from the displayed event. For an intentional button click, use `action: {type:"consent",preview_id,prompt_id,stage}` with `text:"Confirm."` or `text:"Reject."`. The two fields are mutually exclusive. Stage two requires its new prompt and a separate submission. See `genieAction` for typed cart and recovery actions.
+
+Load the profile from `GET /api/me` and update it with `PATCH /api/me/profile`. Refresh `GET /api/cart` after an order, an external cart edit, or an uncertain mutation. Treat old history events as snapshots. Enable consent for the current history preview while it is unexpired and matches the latest known cart ID and version. The backend still revalidates the full checkout snapshot.
+
+On stream loss or browser refresh, poll message recovery by the original UUID. Replace any provisional trace with the settled receipt in index order and deduplicate by `ChatFrame.id`. If the message is absent after a lost submission response, resend the original POST with the same UUID and body. The durable claim deduplicates that race. A settled POST replay returns the full stored receipt with stable IDs. A changed body returns `MESSAGE_CONFLICT`. Recovery works per message and needs no `Last-Event-ID` cursor.
+
+A stream that closes before `done` leaves browser delivery uncertain. Accepted work can settle after disconnection. A process crash can lose provisional frames. At lease expiry, recovery can return an interruption receipt. For `PLACEMENT_UNCERTAIN`, send a deliberate new message with `action: {type:"recover",preview_id}` using `recovery_preview_id` from history. This uses the original authorized checkout and can return the same owned order. `RENEW_APPROVALS` requires a fresh preview and both renewed approvals.
+
+Poll on `TURN_IN_PROGRESS`. For `503 CHAT_BUSY`, respect `Retry-After: 2` and retry the same pending request. Retry a settled provider issue using an intentional new message when ready. For `MUTATION_UNCERTAIN`, refresh cart or order state before another write. For `APPROVAL_MISMATCH`, `PREVIEW_STALE` and `PREVIEW_EXPIRED`, refresh the conversation and request a new preview as needed. If final placement stays uncertain, the account-wide hold ends at its original expiry. Use the original conversation for recovery and another conversation for a new shopping task after expiry.
+
+Use type-only imports of `ChatFrame`, `ChatTurn`, `ConversationHistory` and `ConversationList` from `shared/chat.ts` and `GenieEvent`, `GenieAction` and `PreviewDisplay` from `shared/genie.ts`. A separately built web package can mirror the exact DTOs and strict input schema. Prisma records and raw credentials stay in server code.
+
+## P4-B provider integration
+
+The direct adapter implements `GenieProvider.step` with `ai@7.1.16` and `@ai-sdk/google@4.0.147`. `beginTurn` is optional for providers. The Gemini implementation uses it to keep function-call metadata in memory across requests within one turn. Safe errors include `PROVIDER_AUTH`, `PROVIDER_MODEL`, `PROVIDER_RATE_LIMIT`, `PROVIDER_UNAVAILABLE`, `PROVIDER_TIMEOUT` and `PROVIDER_INVALID_RESPONSE`. A caller can start a new read after a recoverable provider failure. Follow the existing operation receipt and recovery rules for an uncertain write. [Vercel AI SDK Google provider](https://ai-sdk.dev/providers/ai-sdk-providers/google)
+
+Put the Gemini API key in ignored `.env.local` locally or the host's secret environment as `GOOGLE_GENERATIVE_AI_API_KEY`. Set `GENIE_MODEL_ID` to select the model for that environment. [Gemini API key setup](https://aistudio.google.com/docs/api-key)

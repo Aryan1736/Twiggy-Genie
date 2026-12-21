@@ -1,0 +1,99 @@
+import { createGoogle } from '@ai-sdk/google';
+import { APICallError, generateText, jsonSchema, tool, type ModelMessage } from 'ai';
+import { z } from 'zod';
+import { proposedAction } from '../../shared/genie.ts';
+import { ProviderFailure, type GenieProvider, type ProviderInput } from './provider.ts';
+import { genieInstructions, geniePromptVersion } from './prompt.ts';
+
+export const defaultGeminiModel = 'gemini-3.5-flash-lite';
+export const providerTimeoutMs = 12_000;
+const proposalName = 'propose_cart_action';
+const proposalInput = z.strictObject({ action_json: z.string().min(1).max(800) });
+
+export function createGeminiProvider(apiKey: string, modelId = defaultGeminiModel): GenieProvider {
+  const google = createGoogle({ apiKey });
+  const beginTurn = (): GenieProvider['step'] => {
+    const exchange: ModelMessage[] = [];
+    let pending: { id: string; name: string } | undefined;
+    return async (input: ProviderInput) => {
+      const deadline = AbortSignal.timeout(providerTimeoutMs);
+      const signal = AbortSignal.any([input.signal, deadline]);
+      const started = performance.now();
+      try {
+        if (!/^gemini-[a-z0-9][a-z0-9.-]{0,79}$/.test(modelId)) throw new ProviderFailure('PROVIDER_MODEL');
+        if (pending) {
+          const observation = input.observations.at(-1);
+          if (observation?.name !== pending.name) throw new ProviderFailure('PROVIDER_INVALID_RESPONSE');
+          exchange.push({ role: 'tool', content: [{
+            type: 'tool-result', toolCallId: pending.id, toolName: pending.name,
+            output: { type: 'text', value: JSON.stringify(observation.data ?? { error: observation.error }).slice(0, 10_000) }
+          }] });
+          pending = undefined;
+        }
+        const tools = {
+          ...Object.fromEntries(input.tools.map(({ name, description, inputSchema }) => [
+            name, tool({ description, inputSchema: jsonSchema(inputSchema) })
+          ])),
+          ...(input.action_candidate ? {
+            [proposalName]: tool({
+              description: 'Propose the exact host-provided cart or cancellation action. Provide its JSON object encoded as a string.',
+              inputSchema: proposalInput
+            })
+          } : {})
+        };
+        const result = await generateText({
+          model: google(modelId), maxRetries: 0, maxOutputTokens: 768,
+          abortSignal: signal,
+          system: genieInstructions,
+          messages: [
+            { role: 'user', content: `Host context (${geniePromptVersion}): ${JSON.stringify({
+              saved: input.saved, task: input.shopping, pending_checkout: input.checkout_pending,
+              clarification: input.clarification, action_candidate: input.action_candidate,
+              instruction: 'Use the conversation below as the user dialogue.'
+            })}` },
+            ...input.messages.map(({ role, text }) => ({ role, content: text })),
+            ...exchange
+          ],
+          tools,
+          toolChoice: input.action_candidate ? { type: 'tool', toolName: proposalName } : 'auto',
+          providerOptions: { google: { thinkingConfig: { thinkingLevel: 'minimal', includeThoughts: false } } }
+        });
+        const usage = { input_tokens: result.usage.inputTokens, output_tokens: result.usage.outputTokens };
+        const metrics = { latency_ms: Math.round(performance.now() - started), usage };
+        if (result.toolCalls.length > 1) throw new ProviderFailure('PROVIDER_INVALID_RESPONSE');
+        const call = result.toolCalls[0];
+        if (!call) {
+          if (!result.text.trim()) throw new ProviderFailure('PROVIDER_INVALID_RESPONSE');
+          return { ...metrics, output: { type: 'answer', text: result.text.trim().slice(0, 2000) } };
+        }
+        if ('invalid' in call && call.invalid) throw new ProviderFailure('PROVIDER_INVALID_RESPONSE');
+        if (call.toolName === proposalName) {
+          const { action_json } = proposalInput.parse(call.input);
+          return { ...metrics, output: { type: 'action', proposal: proposedAction.parse(JSON.parse(action_json)) } };
+        }
+        if (!Object.hasOwn(tools, call.toolName)) throw new ProviderFailure('PROVIDER_INVALID_RESPONSE');
+        // Echo the SDK's opaque tool-call signature on the next request. Reasoning and raw responses stay out of history.
+        for (const message of result.response.messages) {
+          if (message.role !== 'assistant' || typeof message.content === 'string') continue;
+          const content = message.content.filter(part => part.type === 'tool-call' && part.toolCallId === call.toolCallId);
+          if (content.length) exchange.push({ ...message, content });
+        }
+        pending = { id: call.toolCallId, name: call.toolName };
+        return { ...metrics, output: { type: 'tool', name: call.toolName, args: call.input } };
+      } catch (error) {
+        if (input.signal.aborted) throw new ProviderFailure('TURN_CANCELLED');
+        if (deadline.aborted) throw new ProviderFailure('PROVIDER_TIMEOUT');
+        if (error instanceof ProviderFailure) throw error;
+        if (APICallError.isInstance(error)) {
+          const status = error.statusCode;
+          if (status === 401 || status === 403) throw new ProviderFailure('PROVIDER_AUTH');
+          if (status === 404) throw new ProviderFailure('PROVIDER_MODEL');
+          if (status === 429) throw new ProviderFailure('PROVIDER_RATE_LIMIT');
+          if (status && status >= 500) throw new ProviderFailure('PROVIDER_UNAVAILABLE');
+        }
+        throw new ProviderFailure('PROVIDER_INVALID_RESPONSE');
+      }
+    };
+  };
+  return { beginTurn, step: input => beginTurn()(input) };
+}

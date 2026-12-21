@@ -14,7 +14,8 @@ function start() {
 
   const db = createDb(config.DATABASE_URL);
   const host = config.HOST ?? (config.NODE_ENV === 'production' ? undefined : '127.0.0.1');
-  const server = createApp(db, config).listen({ port: config.PORT, host }, () => {
+  const app = createApp(db, config);
+  const server = app.listen({ port: config.PORT, host }, () => {
     console.info(JSON.stringify({ event: 'listening', port: config.PORT }));
   });
   server.on('error', async () => {
@@ -24,13 +25,15 @@ function start() {
   });
 
   let shuttingDown = false;
-  function shutdown() {
+  async function shutdown() {
     if (shuttingDown) return;
     shuttingDown = true;
     const deadline = setTimeout(() => {
       console.error(JSON.stringify({ event: 'shutdown_timeout' }));
       process.exit(1);
-    }, 10_000).unref();
+    }, 65_000).unref();
+    // Accepted chat turns may still need the local MCP listener, even after their client disconnects.
+    await app.locals.drainChat();
     server.close(async error => {
       try {
         await db.$disconnect();

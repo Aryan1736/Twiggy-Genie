@@ -4,6 +4,7 @@ import { parseCookie } from 'cookie';
 import type { CookieOptions, Request } from 'express';
 import { loginInput, signupInput, type ProfileInput } from '../shared/http.ts';
 import type { Config } from './config.ts';
+import { withUserWrite } from './commerce/user-transaction.ts';
 import { createCredential, digest } from './credentials.ts';
 import { ApiError, invalidCredentials, unauthenticated } from './errors.ts';
 import { profileData } from './profiles.ts';
@@ -22,6 +23,7 @@ export function createAuth(db: PrismaClient, config: Config) {
   const production = config.NODE_ENV === 'production';
   const cookieName = production ? '__Host-twiggy_session' : 'twiggy_session';
   const cookieOptions: CookieOptions = { httpOnly: true, sameSite: 'lax', secure: production, path: '/' };
+  const accountPrincipals = new WeakSet<object>();
 
   function sessionDigest(req: Request) {
     const value = parseCookie(req.get('cookie') ?? '')[cookieName];
@@ -31,10 +33,21 @@ export function createAuth(db: PrismaClient, config: Config) {
 
   async function authenticate(req: Request) {
     const authorization = req.get('authorization');
-    if (authorization !== undefined) return verifyBearer(authorization);
-    return authenticatedUser(await db.session.findUnique({
+    if (authorization !== undefined) {
+      const user = await verifyBearer(authorization);
+      if (user.kind !== 'evaluation') throw unauthenticated();
+      return user;
+    }
+    return authenticateAccount(req);
+  }
+
+  async function authenticateAccount(req: Request) {
+    const principal = authenticatedUser(await db.session.findUnique({
       where: { digest: sessionDigest(req), expires_at: { gt: new Date() } }, select: identitySelect
     }));
+    if (principal.kind !== 'account') throw unauthenticated();
+    accountPrincipals.add(principal);
+    return principal;
   }
 
   // Reuse this verifier for MCP. An invalid explicit bearer must never fall back to a cookie.
@@ -47,7 +60,23 @@ export function createAuth(db: PrismaClient, config: Config) {
   }
 
   return {
-    authenticate, verifyBearer, cookieName, cookieOptions,
+    authenticate, authenticateAccount, verifyBearer, cookieName, cookieOptions,
+    async issueAccountMcp(principal: Awaited<ReturnType<typeof authenticateAccount>>) {
+      if (!accountPrincipals.has(principal)) throw unauthenticated();
+      const token = createCredential(90);
+      const user_id = principal.id;
+      await withUserWrite(db, user_id, async tx => {
+        await tx.bearerToken.deleteMany({ where: { user_id, expires_at: { lte: new Date() } } });
+        if (await tx.bearerToken.count({ where: { user_id } }) >= 4) {
+          throw new ApiError(429, 'RATE_LIMITED', 'Too many active Genie connections.');
+        }
+        await tx.bearerToken.create({ data: { user_id, ...token.data } });
+      });
+      return {
+        token: token.raw,
+        revoke: () => db.bearerToken.deleteMany({ where: { user_id, digest: token.data.digest } })
+      };
+    },
     async signup(body: unknown) {
       const input = signupInput.parse(body);
       const session = createCredential(config.SESSION_TTL_SECONDS);

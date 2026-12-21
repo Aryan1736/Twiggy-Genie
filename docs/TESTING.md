@@ -1,6 +1,141 @@
 # Verification and eval plan
 Use a disposable test database for integration tests. Run the starter audit, demo and tests with the original ignored data. Record commands, environment, commit and results.
 
+## P4-R independent review
+
+Review on `feat/genie-agent` at `19bad02` with Node 24.24.0 and isolated loopback PostgreSQL 18.3. The full P4 diff and all 40 original prompts were reviewed. [Intent mapping](CASES.md#p4-r-language-review)
+
+| Severity | Finding and resolution | Regression |
+|---|---|---|
+| High | `server/genie/language.ts` mapped an explicit purchase cap such as “Order a meal under INR 300” to discovery only. `shopping.ts` now applies the narrower purchase ceiling before positive cart edits and preview. A deliberate new total budget supersedes the task ceiling without changing the saved default. | The HTTP test adds D2114 at ₹272, rejects the ₹544 increase, and also rejects preview after an external REST edit to ₹544. Explicit authorization for ₹600 permits preview while the saved profile stays intact. |
+| High | `server/genie/language.ts` could retain only a prefix of a mixed allergen exclusion or an Oxford-comma list. Recognized labels are now retained across those separators, while ambiguous mixed restrictions stop the shopping flow until reviewed. | Parser coverage includes peanuts, dairy and gluten with an Oxford comma, a named allergy and a mixed unrecognized exclusion. HTTP tests inspect persisted restrictions and reject edits inconsistent with task allergens. |
+| Medium | `server/genie/redaction.ts` used a word boundary for fixed-length opaque values. Pasted values beginning with a hyphen could survive. The redactor now uses the credential alphabet for both boundaries. User-supplied shopping label strings are also redacted before persistence. | A synthetic opaque value beginning with a hyphen is redacted. Existing HTTP and provider fixtures verify account credentials and delivery details stay out of public diagnostics and model context. |
+| Medium | `server/genie/service.ts` could echo model prose after an order lookup even when that prose contradicted authoritative state. The host now renders assistant text for cart and order facts from tool results and uses host clarification when grounded data is unavailable. | A scripted success claim after a rejected foreign tracking request produces only the trusted unavailable message, with no order event or database side effects. |
+| Medium | `server/genie/state.ts` could hold all conversations indefinitely after ambiguous final placement. The account-wide hold now ends at the original authorization expiry. The original conversation preserves its owner-only recovery path until retention cleanup. Conversation creation settles expired work before pruning inactive records. | HTTP returns a busy account while the original credential can still place, allows another conversation after expiry, and recovers the already placed original order exactly once in the persisted count. |
+| Medium | `server/genie/language.ts` and `actions.ts` missed bounded conversational follow-ups. They now resolve qualified references from recent suggestions, explicit quantity corrections and bounded order references, while ambiguous selections ask for clarification. | Parser coverage includes “Add two of those”, “I'll take that dosa”, “Actually, just one”, “Cancel that order” and question-form non-authorization. Existing HTTP cart tests verify owner, exact quantity and rejection when multiple lines remain ambiguous. |
+| Medium | `server/genie/chat.ts` had an account lease and an IP quota but no per-process admission bound across accounts. The router now caps concurrent chat submissions at 16. | Concurrent HTTP checkout across separate synthetic accounts uses actual MCP and preserves per-account totals and receipts. This is a small isolation check, not a capacity benchmark. |
+
+The adversarial provider and catalogue tests are defensive fixtures. Review also verified the 90-second digest-only account bearer, same-owner REST and MCP identity, bounded expiry on revocation failure, owner-scoped recovery, and checkout binding to cart, profile and catalogue state. At-rest confirmation values remain briefly usable in private state on the trusted database. Unresolved records can retain an expired credential for owner-only recovery until the 30-day inactive conversation cleanup. Restrict database and backup access accordingly.
+
+HTTP regressions verified ₹1,999 and ₹2,001 using unmodified catalogue dishes alongside the existing ₹2,000 boundary. Tests checked distinct high-value credentials and prompts, original expiry, no order on the first message and persisted row counts. A real Express drain test paused after MCP committed final placement, rejected a new turn, then released the response and observed the original settled receipt and zero live account bearers. It verifies app drain behavior, with production proxy and process-supervisor behavior still pending. The existing held-provider HTTP test verifies that tool progress reaches a socket before settlement.
+
+### Hosted preflight
+
+Neon CLI confirmed organization `org-little-frog-78728441`, project `muddy-forest-38710078`, branch `production`, and the bound read-write compute. Both file-configured URLs matched the direct and pooled hosts of that compute and targeted the same database and role. The project reports a six-hour retained-history window. Restore commands were inspected without changing recovery settings or creating resources.
+
+The direct PostgreSQL connection timed out during connection establishment at both 10 and 18 seconds, before any SQL ran. The migration gate stopped there. Fresh persistent migration ledger, exact pending list, catalogue checksum, drift and hosted smoke are unverified. No persistent writes or synthetic hosted records were created in P4-R. The last known hosted state is the P3 verification of the three preceding migrations. Retry preflight on a network with working direct PostgreSQL connectivity, then use the authorized migration workflow only after it passes. [Neon restore documentation](https://neon.com/docs/introduction/point-in-time-restore)
+
+### Fresh local verification
+
+| Command | Result |
+|---|---|
+| `npm run db:generate`, `npm run typecheck`, `npm run build` | Passed. |
+| `npm test` | 27 passed. |
+| `npm run test:integration` | 33 passed. |
+| `npm run test:mcp` | 15 passed. |
+| `npm run test:genie` | 17 passed. The opt-in live case was skipped. |
+| `npm run test:chat` | 12 passed. The opt-in live case was skipped. |
+| `npm run test:chat:live` | One Flash-Lite HTTP smoke passed on disposable PostgreSQL. |
+| Disposable Prisma migration and drift verification | All four migrations applied and the schema diff was empty. |
+| `npm audit`, `npm audit --omit=dev` | Both reported zero vulnerabilities. |
+| `npm run audit:data`, `npm run demo` | 120 restaurants, 3,000 dishes and 40 intents. Demo returned four matches led by D2114 at ₹272 and an estimated 20 minutes. |
+| `git diff --check`, migration and dataset SHA-256, Git attributes | Passed. Four local migration hashes and six original dataset hashes match the starting capture. |
+
+The first regression run passed the new HTTP cases and failed one older Genie fixture. “Track that order” now stops at the trusted resolver and asks for an order when history has no unique reference. The revised fixture tests that clarification separately and sends a generic lookup through the provider path. The owner restriction still rejects the foreign order and the host suppresses a false success claim. The final run passed all 104 deterministic tests.
+
+The local live fallback used the synthetic prompt “Find a spicy vegetarian Mysore Masala Dosa without peanuts under INR 300, within 30 minutes.” Gemini proposed `search_restaurants` through authenticated MCP. The stream returned D2114 from Sweet Corner 85 at ₹272 and an estimated 20-minute ETA. The HTTP turn took 4,004 ms. Two Gemini calls took 1,617 and 2,013 ms and used 3,381 input and 200 output tokens in total. Receipt recovery matched every frame. The synthetic account had an empty cart, zero orders and no remaining internal bearer. Its disposable schema was removed. This run verifies local integration.
+
+## P4-C HTTP chat and streaming
+
+Verified in the existing dirty `feat/genie-agent` worktree at base `19bad02` with Node 24.24.0 and disposable loopback PostgreSQL 18.3. Express listened on a real loopback socket, clients parsed SSE over HTTP, and each chat suite used the official MCP client and actual commerce writes inside its isolated schema.
+
+| Command | Actual result |
+|---|---|
+| `npm run db:generate`, `npm run typecheck`, `npm run build` | Passed. |
+| `npm test` | 25 passed. |
+| `npm run test:integration` | 33 passed, including all 40 original evaluation profile requests. |
+| `npm run test:mcp` | 15 passed. |
+| `npm run test:genie` | 17 passed. Its opt-in provider case was skipped by this command. |
+| `npm run test:chat` | 8 passed. Its opt-in provider case was skipped by this command. |
+| `npm run test:chat:live` | 1 passed with `gemini-3.5-flash-lite`. |
+| `prisma migrate deploy`, `prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code` | All four migrations applied in each chat schema and the Prisma diff was empty. |
+| `npm audit`, `npm audit --omit=dev` | Both reported zero vulnerabilities. |
+| `git diff --check`, `git check-attr`, and SHA-256 comparisons | Passed. Checkout attributes, four migration hashes and six original dataset hashes were preserved. |
+
+The chat suite verified session and CSRF checks, bearer rejection on chat, list and history pagination, equivalent missing/foreign errors, strict inputs, stable replay, and conflicting IDs. It held a provider step open after receiving real MCP tool progress and observed a 202 recovery response and 409 concurrent submission. A client aborted after PostgreSQL committed an MCP cart addition. The receipt recovered with one persisted portion and zero outstanding internal bearer records. A fresh Express instance retrieved the same stored receipt. Expired leases produced an uncertainty receipt without restarting the operation.
+
+HTTP checkout covered expiry, explicit rejection, conditional and edit-bearing replies, foreign prompt binding, cart staleness, simultaneous approvals at ₹2,000, duplicate consent, and distinct prompts above ₹2,000. Real MCP response-loss injection verified owner-only `PREVIEW_USED` recovery of one existing order and the fresh-preview requirement after a lost first high-value response. Private credentials were absent from events and history. Diagnostic traces also omitted the delivery address.
+
+The P4-B smoke used a ₹1,500 account shopping budget. Its ₹300 request was a discovery cap, so the ₹544 quantity edit was consistent with the persisted rules. The P4-C regression used an effective ₹300 shopping budget. One D2114 cost ₹272, and “Make it two” returned `BUDGET_EXCEEDED` with the prospective ₹544 total. The database retained one portion and zero orders. “Set my shopping budget to INR 600” then permitted two portions. The saved ₹300 budget, vegetarian policy and conversation peanut and dairy restrictions were preserved.
+
+The live smoke used the synthetic message “Find a spicy vegetarian Mysore Masala Dosa without peanuts under INR 300, within 30 minutes.” Gemini proposed `search_restaurants` through authenticated MCP. The stream returned D2114 from Sweet Corner 85 at ₹272 with an estimated 20-minute ETA. The HTTP turn took 4,352 ms. Two Gemini requests took 1,986 and 2,007 ms and reported 3,375 input tokens and 185 output tokens in total. Recovery returned the exact stored frames. Inspections found an empty cart, zero orders and zero remaining internal bearers. P4-B's live checkout flows were not repeated during this smoke.
+
+No verification failures occurred. The P4-C test schemas were removed. The Neon migration remains pending, and public proxy streaming, real-user privacy review, frontend integration and M6 intent scoring remain pending.
+
+## P4-B Gemini and natural language
+
+Branch `feat/genie-agent` at merged base `19bad02`, with the P4-A and P4-B changes in the working tree. Node 24.24.0. The suites use PostgreSQL 18.3 on loopback and create separate disposable schemas. The six original source hashes and the four existing migration hashes were captured before P4-B.
+
+### Live synthetic smoke
+
+The first Helium function-call probe returned HTTP 503 in 4,531 ms. The full smoke with Helium stopped on `PROVIDER_UNAVAILABLE` before any tool execution. Its first model request took 3,015 ms and reported no token usage. A Flash-Lite function-call probe returned one structured call in 1,381 ms with 36 input and 14 output tokens. The explicit Flash-Lite smoke passed. The final rerun through the configured Genie host also passed using the new default with `GENIE_SMOKE_HIGH_VALUE=1`. The table records that final run.
+
+| Synthetic user message | Observed outcome and MCP tools | Turn ms | Gemini input / output tokens |
+|---|---|---:|---:|
+| Find me a spicy vegetarian Mysore Masala Dosa without peanuts under INR 300, arriving in 30 minutes. | `search_restaurants` returned D2114 from Sweet Corner 85, ₹272 and estimated 20 minutes. Two provider requests. | 4206 | 3361 / 179 |
+| Make it two | `view_cart` found an empty cart. Asked which cart item to change. | 174 | No provider request |
+| Add D0156 | `view_cart` and policy-filtered `search_restaurants`. Peanut Chikki was ineligible and the cart stayed empty. | 174 | No provider request |
+| Add one D2114 | `view_cart`, search, `get_menu`, `add_to_cart`. One portion, ₹272. | 1843 | 1775 / 50 |
+| Make it two | `view_cart`, `get_menu`, `edit_cart`. Two portions, ₹544. | 1106 | 1757 / 55 |
+| Checkout | `preview_order`. Presented ₹544 at stage one. | 172 | No provider request |
+| Yes, but remove the dosa. | Prompt-bound reply asked for separate consent. Zero persisted orders. | 20 | No provider request |
+| Yes. | Prompt-bound reply called `place_order`. One simulated order at ₹544 and an empty cart. | 152 | No provider request |
+| Add ten D1077 | Separate Mumbai account. `view_cart`, search, `get_menu`, `add_to_cart`. Ten portions, ₹2,280. | 1095 | 1626 / 59 |
+| Checkout / Yes. / Yes. | `preview_order` and two distinct `place_order` calls. First approval created a second prompt with zero orders. Second approval created one order at ₹2,280 and emptied the cart. Durable stages were `[1,2]`. | 122 / 142 / 141 | No provider request |
+
+The final run issued five Gemini requests totaling 8,519 input and 343 output tokens. Cost was unmeasured. Both synthetic accounts and orders lived in a disposable schema, which was removed afterward.
+
+### Verification
+
+| Command | Actual result |
+|---|---|
+| `npm ci --no-audit`, `npm ls ai @ai-sdk/google --depth=0` | Clean install under Node 24 and pinned versions confirmed. |
+| `npm run db:generate`, `npm run typecheck`, `npm run build` | Passed. |
+| `npm test` | 25 passed. |
+| `npm run test:integration` | 33 passed. All 40 original profile payloads succeeded. |
+| `npm run test:mcp` | 15 passed. |
+| `npm run test:genie` | 17 passed, including all 13 P4-A tests. The live test was skipped in this deterministic run. |
+| `npm run test:genie:live` | Final Flash-Lite run passed with the normal and high-value paths. The earlier Helium run failed as documented above. |
+| `prisma migrate deploy`, `prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code` | The Genie suite applied all four migrations to its isolated schema and Prisma reported zero schema drift. |
+| `npm audit`, `npm audit --omit=dev` | Both reported zero vulnerabilities. |
+| `git diff --check`, `git check-attr`, `Get-FileHash -Algorithm SHA256` | Tracked and untracked whitespace checks passed. Checkout migration Git attributes and all four prior migration and six dataset hashes were preserved. |
+
+The initial dependency installation used the system Node 22 and reported the project's Node 24 engine requirement. The clean install used explicit Node 24. The first source check caught optional result fields and an overly narrow smoke-output type. Those were corrected and the build passed. Deterministic regressions verify safe rejection of unknown tools, invalid arguments, forged or mismatched actions, duplicate turns, ambiguous edits, cross-account references, tool loops, provider timeout and cancellation. Races change a cart revision or inject a task allergen before a mutation reaches the backend. The database rejects both writes.
+
+Live quota and provider privacy still need review before release. P4-B used synthetic data only. Chat routes, public deployment, a hosted migration, and live intent scoring remain pending.
+
+## P4-A Genie foundation
+
+Verified on `feat/genie-agent` at base `19bad02` with Node 24.24.0 and a dedicated loopback PostgreSQL 18.3 cluster. `TEST_DATABASE_URL` named a separate disposable database. Each database suite created and removed its own schema. The Genie suite also refuses non-loopback targets. The intended database and server address were verified before running writes.
+
+| Command | Actual result |
+|---|---|
+| `npm run db:generate`, `npm run typecheck`, `npm run build` | Prisma 7.10.1 generation, strict TypeScript check and compiled build passed. |
+| `npm test` | 22 passed. |
+| `npm run test:integration` | 33 passed, including all 40 unchanged evaluation profile payloads. |
+| `npm run test:mcp` | 15 passed against the compiled HTTP endpoint. |
+| `npm run test:genie` | 13 passed against real MCP with production cookie configuration, scripted providers and disposable PostgreSQL. |
+| `prisma migrate deploy` and `prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code` | Both passed inside the Genie suite against its isolated schema. All four migrations applied and the migrated schema matched Prisma. |
+| `npm run audit:data`, `npm run demo` | 120 restaurants, 3,000 dishes and 40 intents. Demo returned four matches led by D2114 at ₹272 and an estimated 20 minutes. |
+| `npm audit`, `npm audit --omit=dev` | Both reported zero vulnerabilities. |
+| `git diff --check`, `git check-attr`, `Get-FileHash -Algorithm SHA256` | Whitespace check passed, checkout migration attributes remained intact, three previously applied migration files and all six original dataset files matched the pre-change hashes. |
+
+The new coverage checks digest-only account bearer issuance, expiry, revocation and caps, matching normal-account REST/MCP state, cross-user cart/confirmation/order denial and owned conversation history. It checks missing, ambiguous, rejected, expired, superseded and cross-conversation consent, same-total profile changes, a REST cart edit winning a race against an approved placement, the exact ₹2,000 boundary and distinct high-value prompts and messages. Fault injection drops actual MCP responses after writes, covering cached duplicate messages, first-stage renewal, final `PREVIEW_USED` and recovery after a stranded claim. Persisted counts confirm at most one order per checkout.
+
+Scripted model tests attempt forged confirmation data and approval flags, cart clear, budget escalation, cancellation, cross-user tracking and a write after seeing hostile text through a visible catalogue field in a disposable fixture. The original description remains excluded in normal projections. The test restores the fixture row and checks the cart and orders for side effects.
+
+The first typecheck caught constructor parameter properties disallowed by the repo's erasable TypeScript configuration and unions that needed explicit narrowing. A follow-up whitespace check on untracked files found a trailing blank line in the new migration SQL. The corrected build, migration consistency check and suites passed. Intent texts and expectations were inspected from the unchanged 40-case source data. Live LLM execution, chat transport, M6 intent outcomes, public Inspector, and hosted migration and drift checks are pending. P4-A performed no persistent Neon writes.
+
 ## P3-M integration verification
 
 On `feat/mcp-server` at base `0057288`, `npm run typecheck`, `npm run build`, `npm test` and `git diff --check` passed. All 22 unit/starter tests passed and all 43 compiled files matched the verified P3-R build. Dependencies and runtime code remained unchanged during P3-M. The 33 PostgreSQL tests, 15 MCP tests, Inspector CLI smoke, dependency audits and hosted MCP smoke below are P3-R evidence.

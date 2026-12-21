@@ -1,6 +1,7 @@
 import { addCartItem, maxCartQuantity, replaceCartItem, setCartQuantity } from '../../shared/commerce.ts';
+import type { CartGuard } from '../../shared/genie-cart.ts';
 import { dishId } from '../../shared/http.ts';
-import { blockReason, etaMinutes, reviewTotal } from '../domain/policy.ts';
+import { blockReason, cartTaskConflict, etaMinutes, reviewTotal } from '../domain/policy.ts';
 import { ApiError, unauthenticated } from '../errors.ts';
 import type { Dish, Prisma, PrismaClient, Profile } from '../generated/prisma/client.ts';
 import { dishDto, restaurantFields, type CommerceRestaurant } from './catalogue.ts';
@@ -63,16 +64,30 @@ export function ensureOrderable(profile: Profile, restaurant: CommerceRestaurant
   if (overBudget) throw new ApiError(422, 'BUDGET_EXCEEDED', policyErrors.BUDGET_EXCEEDED);
 }
 
+function expectCart(state: Awaited<ReturnType<typeof readCartState>>, guard?: CartGuard) {
+  if (guard && ((state.cart?.id ?? null) !== guard.cart_id || (state.cart?.version ?? 0) !== guard.cart_version ||
+    state.profile.revision !== guard.profile_revision)) {
+    throw new ApiError(409, 'CART_CHANGED', 'The cart or profile changed. Review it before retrying.');
+  }
+}
+
+function enforceTask(lines: CartLine[], guard?: CartGuard) {
+  const conflict = guard && cartTaskConflict(lines, guard);
+  if (conflict) throw new ApiError(422, conflict, 'This cart conflicts with the current shopping constraints.');
+}
+
 export function viewCart(db: PrismaClient, userId: string) {
   return db.$transaction(async tx => cartSnapshot(await readCartState(tx, userId)), {
     isolationLevel: 'RepeatableRead', maxWait: 15_000, timeout: 10_000
   });
 }
 
-export function addItem(db: PrismaClient, userId: string, input: unknown) {
+export function addItem(db: PrismaClient, userId: string, input: unknown, guard?: CartGuard) {
   const { dish_id, restaurant_id, quantity, budget } = addCartItem.parse(input);
   return withUserWrite(db, userId, async tx => {
-    const { profile, cart } = await readCartState(tx, userId);
+    const state = await readCartState(tx, userId);
+    expectCart(state, guard);
+    const { profile, cart } = state;
     const dish = await tx.dish.findUnique({ where: { id: dish_id }, include: { restaurant: { select: restaurantFields } } });
     if (!dish) throw new ApiError(404, 'NOT_FOUND', 'Dish not found.');
     const restaurant = dish.restaurant;
@@ -89,9 +104,11 @@ export function addItem(db: PrismaClient, userId: string, input: unknown) {
       throw new ApiError(400, 'INVALID_INPUT', `Cart item quantity cannot exceed ${maxCartQuantity}.`);
     }
     const override = budget ?? cart?.budget_override ?? null;
-    ensureOrderable(profile, restaurant, [
+    const next = [
       { dish, quantity: nextQuantity }, ...lines.filter(item => item.dish_id !== dish_id)
-    ], override);
+    ];
+    ensureOrderable(profile, restaurant, next, override);
+    enforceTask(next, guard);
 
     const updated = await tx.cart.upsert({
       where: { user_id: userId },
@@ -107,11 +124,12 @@ export function addItem(db: PrismaClient, userId: string, input: unknown) {
   });
 }
 
-export function setItemQuantity(db: PrismaClient, userId: string, id: unknown, input: unknown) {
+export function setItemQuantity(db: PrismaClient, userId: string, id: unknown, input: unknown, guard?: CartGuard) {
   const dish_id = dishId.parse(id);
   const { quantity, budget } = setCartQuantity.parse(input);
   return withUserWrite(db, userId, async tx => {
     const state = await readCartState(tx, userId);
+    expectCart(state, guard);
     const { profile, cart } = state;
     const item = cart?.items.find(line => line.dish_id === dish_id);
     if (!cart?.restaurant || !item) throw new ApiError(404, 'NOT_FOUND', 'Cart item not found.');
@@ -122,9 +140,10 @@ export function setItemQuantity(db: PrismaClient, userId: string, id: unknown, i
     if (quantity === 0) {
       await tx.cartItem.delete({ where });
     } else {
-      if (quantity > item.quantity || override !== cart.budget_override) {
+      if (guard || quantity > item.quantity || override !== cart.budget_override) {
         const lines = cart.items.map(line => line.dish_id === dish_id ? { ...line, quantity } : line);
         ensureOrderable(profile, cart.restaurant, lines, override);
+        enforceTask(lines, guard);
       }
       await tx.cartItem.update({ where, data: { quantity } });
     }
@@ -137,10 +156,12 @@ export function setItemQuantity(db: PrismaClient, userId: string, id: unknown, i
   });
 }
 
-export function replaceItem(db: PrismaClient, userId: string, input: unknown) {
+export function replaceItem(db: PrismaClient, userId: string, input: unknown, guard?: CartGuard) {
   const { dish_id, replacement_dish_id, quantity } = replaceCartItem.parse(input);
   return withUserWrite(db, userId, async tx => {
-    const { profile, cart } = await readCartState(tx, userId);
+    const state = await readCartState(tx, userId);
+    expectCart(state, guard);
+    const { profile, cart } = state;
     if (!cart?.restaurant || !cart.items.some(line => line.dish_id === dish_id)) {
       throw new ApiError(404, 'NOT_FOUND', 'Cart item not found.');
     }
@@ -152,22 +173,26 @@ export function replaceItem(db: PrismaClient, userId: string, input: unknown) {
     if (dish.restaurant_id !== cart.restaurant.id) {
       throw new ApiError(409, 'CART_CONFLICT', 'Replacement dish must be from the current restaurant.');
     }
-    ensureOrderable(profile, cart.restaurant, [
+    const next = [
       ...cart.items.filter(line => line.dish_id !== dish_id), { dish, quantity }
-    ], cart.budget_override);
+    ];
+    const override = guard?.budget_override ?? cart.budget_override;
+    ensureOrderable(profile, cart.restaurant, next, override);
+    enforceTask(next, guard);
 
     await tx.cartItem.delete({ where: { cart_id_dish_id: { cart_id: cart.id, dish_id } } });
     await tx.cartItem.create({
       data: { cart_id: cart.id, dish_id: dish.id, restaurant_id: dish.restaurant_id, quantity }
     });
-    await tx.cart.update({ where: { id: cart.id }, data: { version: { increment: 1 } } });
+    await tx.cart.update({ where: { id: cart.id }, data: { budget_override: override, version: { increment: 1 } } });
     return cartSnapshot(await readCartState(tx, userId));
   });
 }
 
-export function clearCart(db: PrismaClient, userId: string) {
+export function clearCart(db: PrismaClient, userId: string, guard?: CartGuard) {
   return withUserWrite(db, userId, async tx => {
     const state = await readCartState(tx, userId);
+    expectCart(state, guard);
     const { cart } = state;
     if (!cart?.items.length) return cartSnapshot(state);
     await emptyCart(tx, cart.id);

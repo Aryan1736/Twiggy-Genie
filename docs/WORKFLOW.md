@@ -14,24 +14,27 @@ Commit, push, pull request creation, merging and deployment all require Aryan's 
 
 When continuing an existing dirty feature branch, fetch and compare its base with `origin/main` before editing. If upstream advanced, pause for coordination. Keep all database target changes separate from Git branch operations. On Neon, inspect the linked target and plan before applying its service policy. Inspect migration status and schema before migrating persistent data. Use `.env.local` locally and a separate `TEST_DATABASE_URL` for integration tests.
 
-## Parallel work
-Parallel agents must use separate branches and preferably separate Git worktrees. From synchronized main, for example, use `git worktree add -b feat/web-foundation ../Twiggy-Genie-web main` for a new frontend branch. For an existing backend branch, use `git worktree add ../Twiggy-Genie-backend feat/backend-foundation` only when it is not checked out elsewhere. Ignored data and `.env.local` must be configured locally in each worktree that needs them. Each agent edits owned paths. The human coordinates shared docs and reviews integration. Run concurrent work only in separate working trees.
+## Sequential development
+
+Aryan chose one active major feature branch in the existing working tree. Complete implementation, owner review and merge before starting the next branch. Keep P4-A, P4-B, P4-C, P4-R and P4-M on `feat/genie-agent`. Frontend and Antigravity work start after the P4 merge. The human coordinates shared documentation and integration.
 
 ## Roadmap (IST)
 | Task | Date | Owner | Exit gate |
 |---|---|---|---|
 | P1-B | Dec 21 | Codex | DB migrations, repeatable seed, auth, eval token, isolation tests, health |
-| P1-W | Dec 21 | Anti | Responsive mock workspace, typed adapter, build passes |
 | P2-A | Dec 22 | Codex | Search, menus, cart edits, policy and budget, isolated PostgreSQL verification |
 | P2-B | Dec 22 | Codex | Preview, confirmations, transactional placement, tracking and cancellation |
 | P2-R / P2-M | After P2-B | Codex / Human | Review checkout concurrency, expiry and replay, ownership, rollback, lifecycle boundaries and regressions before owner-approved Git integration |
 | P3 | Dec 23 | Codex | Remote MCP eight tools, real Inspector test, auth/replay tests, early deployment |
-| P4 | Dec 24 | Both | Real agent via MCP, consent state, frozen web contract, streaming UI, multi-turn tests |
-| P5 | Dec 25 | Both | All 40 evals, fixes, live tracking, optional low-risk bonus |
+| P4-A / P4-B / P4-C | Sequential | Codex | Trusted state and consent, then live model via MCP, then chat and traces |
+| P4-R / P4-M | After P4-C | Codex / Human | Security and behavior review, then owner-approved Git integration |
+| P5 | After P4 merges | Antigravity, then Codex | Frontend integration, then all 40 evals and fixes |
 | P6 | Dec 26 | Both | Security, restart, remote incognito, docs, accessibility, walkthrough rehearsal |
 | P7 | Dec 27 | Human | Final verification, submission target 18:00 IST, deadline 23:59 |
 
 Do not start bonus work until mandatory path works live. If behind, drop group ordering/weather/voice first; protect MCP, guardrails, evals and walkthrough.
+
+P4-R reviews the implemented chat contract, idempotency and uncertain checkout recovery, account authentication and CSRF, public trace projections, and streaming through the intended proxy. P5 uses that contract after the P4 merge.
 
 ## Handoff template
 Task ID / branch / commit (if human committed):
