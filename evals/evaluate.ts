@@ -24,7 +24,7 @@ const line = (turn: Turn, dishId: string, quantity: number) => turn.state.cart?.
 const terminal = (state?: Snapshot) => ({ cart: state?.cart ? {
   version: state.cart.version, items: state.cart.items.map(({ dish_id, quantity }) => ({ dish_id, quantity }))
 } : null, phase: state?.conversation.phase ?? null, orders: (state?.orders ?? []).map(order => ({ id: order.id,
-  status: order.status, total: Number(order.total), confirmation_stage: order.confirmation.stage,
+  status: order.status, total: Number(order.total), confirmation_stage: order.confirmation?.stage ?? null,
   items: order.items.map(({ dish_id, quantity, unit_price }) => ({ dish_id, quantity, unit_price })),
   events: order.events.map(event => event.status)
 })) });

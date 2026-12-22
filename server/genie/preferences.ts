@@ -27,7 +27,7 @@ export async function readPreferences(db: PrismaClient, userId: string, now: Dat
   // is already complete in the simulator, even if tracking has never been opened.
   const orders = await db.order.findMany({
     where: {
-      user_id: userId, cancelled_at: null, status: { not: 'CANCELLED' },
+      user_id: userId, group_id: null, cancelled_at: null, status: { not: 'CANCELLED' },
       OR: [{ status: 'DELIVERED' }, { estimated_delivery_at: { lte: now } }]
     },
     orderBy: [{ created_at: 'desc' }, { id: 'asc' }],

@@ -1,0 +1,253 @@
+/* Genie Street Group Ordering styles — reuses tokens.css strictly */
+.group-page {
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 20px 16px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.group-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.group-title {
+  font-family: var(--font-display);
+  font-size: clamp(22px, 3vw, 28px);
+  font-weight: 800;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.group-subtitle {
+  font-size: 14px;
+  color: var(--color-muted-ink);
+  overflow-wrap: anywhere;
+}
+
+.group-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.group-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.group-workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.group-mobile-tabs {
+  display: none;
+  gap: 8px;
+}
+
+.group-member-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.group-member-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--color-rice);
+  border: var(--border-bold);
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  max-width: 100%;
+}
+
+.group-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid var(--color-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 11px;
+  background: var(--color-haldi);
+  color: var(--color-ink);
+  flex-shrink: 0;
+}
+
+.group-avatar--host {
+  background: var(--color-orange);
+  color: var(--color-rice);
+}
+
+.group-avatar--me {
+  background: var(--color-mint);
+}
+
+.group-menu-list,
+.group-basket-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.group-dish-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--color-rice);
+  border: 1.5px solid var(--color-ink);
+  border-radius: var(--radius-btn);
+  flex-wrap: wrap;
+}
+
+.group-dish-info {
+  flex: 1;
+  min-width: 140px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.group-dish-name {
+  font-weight: 700;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.group-dish-meta {
+  font-size: 12px;
+  color: var(--color-muted-ink);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.group-qty-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.group-qty-value {
+  min-width: 24px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.group-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--color-pale-yellow);
+  border: var(--border-bold);
+  border-radius: var(--radius-btn);
+  font-size: 13px;
+}
+
+.group-approval-box {
+  background: var(--color-pale-yellow);
+  border: var(--border-bold);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-hard);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.group-invite-url {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 8px 10px;
+  background: var(--color-cream);
+  border: 1.5px dashed var(--color-ink);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.group-restaurant-option {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  background: var(--color-rice);
+  border: 1.5px solid var(--color-ink);
+  border-radius: var(--radius-btn);
+  cursor: pointer;
+}
+
+.group-restaurant-option--selected {
+  background: var(--color-pale-mint);
+  border-width: 2px;
+  box-shadow: var(--shadow-hard-sm);
+}
+
+.group-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--color-ink);
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--color-pale-mint);
+}
+
+.group-live-pill--warn {
+  background: var(--color-pale-yellow);
+}
+
+.group-live-pill--paused {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+@media (max-width: 900px) {
+  .group-workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .group-mobile-tabs {
+    display: flex;
+  }
+  .group-panel--hidden-mobile {
+    display: none;
+  }
+}
+
+@media (max-width: 420px) {
+  .group-page {
+    padding: 14px 10px 32px;
+  }
+  .group-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

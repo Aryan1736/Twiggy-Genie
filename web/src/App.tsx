@@ -10,6 +10,7 @@ import {
 } from './api/order-stream';
 import { mergeFrames, streamGenieMessage } from './api/sse';
 import { AuthView } from './components/auth/AuthView';
+import { GroupOrdersView } from './components/groups/GroupOrdersView';
 import { PreferencesView } from './components/profile/PreferencesView';
 import { ExploreView } from './components/explore/ExploreView';
 import { OrdersView } from './components/orders/OrdersView';
@@ -41,6 +42,7 @@ import {
 } from './utils/format';
 import { buildTurnSpeechText } from './voice/speech';
 import { useVoiceControls } from './voice/useVoiceControls';
+import { parseInvitationFragment } from './utils/group-invite';
 
 interface PendingSubmission {
   conversationId: string;
@@ -95,6 +97,15 @@ export function App() {
   const [me, setMe] = useState<MeResponseDto | null>(null);
 
   const [activeSection, setActiveSection] = useState<NavSection>('chat');
+  const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(() => {
+    const token = parseInvitationFragment(window.location.pathname, window.location.hash);
+    if (window.location.pathname === '/groups/join' || window.location.pathname === '/groups/join/') {
+      window.history.replaceState(null, '', '/');
+    }
+    return token;
+  });
+  const pendingInviteRef = useRef<string | null>(pendingInviteToken);
+  pendingInviteRef.current = pendingInviteToken;
   const [menuOpen, setMenuOpen] = useState(false);
   const [basketOpen, setBasketOpen] = useState(false);
 
@@ -201,6 +212,10 @@ export function App() {
     setComposerText('');
     setSending(false);
     setPendingSubmission(null);
+    if (clearPending || expiredMessage !== undefined) {
+      pendingInviteRef.current = null;
+      setPendingInviteToken(null);
+    }
     setNotice(null);
     setActiveSection('chat');
     setMenuOpen(false);
@@ -439,6 +454,9 @@ export function App() {
       setMe(meData);
       setAuthNotice(null);
       setAuthState('signed_in');
+      if (pendingInviteRef.current) {
+        setActiveSection('groups');
+      }
       if (savedPending) {
         activeConvRef.current = savedPending.conversationId;
         setActiveConversationId(savedPending.conversationId);
@@ -1146,6 +1164,17 @@ export function App() {
                 profile={me.profile}
                 cartBusy={actionsDisabled}
                 onAddDish={(dish, restaurantName) => handleAddSuggestion({ ...dish, restaurant_name: restaurantName })}
+                onAuthExpired={expireViewSession}
+                onBackToChat={() => setActiveSection('chat')}
+              />
+            )}
+
+            {activeSection === 'groups' && (
+              <GroupOrdersView
+                currentUserId={me.id}
+                accountEmail={me.email}
+                pendingInviteToken={pendingInviteToken}
+                onClearInviteToken={() => setPendingInviteToken(null)}
                 onAuthExpired={expireViewSession}
                 onBackToChat={() => setActiveSection('chat')}
               />

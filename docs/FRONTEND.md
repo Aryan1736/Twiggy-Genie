@@ -91,3 +91,11 @@ PreviewDisplay contains public preview_id/prompt_id/approval_step, cart, address
 - **Message read-aloud (`ChatMessage.tsx`):** Explicit `Read aloud` / `Stop` button on settled responses with speakable content. Provisional streaming frames are never spoken.
 - **Safety boundaries:** Transcripts never auto-submit; manual edits abort active dictation; recognition and synthesis are mutually exclusive; both stop on submission, conversation switch, logout/session expiry, and unmount. No audio is uploaded or stored by Twiggy.
 - **Compatibility:** Recognition and synthesis are detected independently. Browser speech recognition may rely on vendor services and requires HTTPS outside localhost. Hinglish recognition is best-effort via the selected locale.
+
+
+## Group ordering frontend (P13-D)
+- **Navigation:** `Group orders` (`Users` icon) in `Sidebar.tsx` (desktop sidebar + mobile drawer). Separate shopping context from personal cart and Genie chat.
+- **Invitation deep-link:** `/groups/join#<token>` parsed by `parseInvitationFragment`, fragment immediately stripped via `history.replaceState(null, '', '/')`, held strictly in React memory across login/signup, and redeemed only on explicit **Join group** click. Production hosting must serve `web/dist/index.html` for `/groups/join`.
+- **Group-scoped menu:** Uses `GET /api/groups/:id/menu` so cross-city participants can browse the group restaurant under their own diet and allergen exclusions.
+- **Live sync:** `GroupStreamManager` (`web/src/api/group-stream.ts`) opens one SSE stream per active group workspace, coalesces burst refreshes, resets retry budget on healthy 2-minute lifetime rollovers, and closes on group switch, logout, account switch, `401`, `403`, or `404`.
+- **Checkout:** Host-only preview (`POST /api/groups/:id/preview`), in-memory confirmation credentials only, separate deliberate clicks for stage 1 and stage 2 above `₹2,000`, and conservative `PREVIEW_USED` / uncertain-response recovery.
