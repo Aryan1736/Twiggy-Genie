@@ -5,10 +5,10 @@ import { loadCatalogue } from '../scripts/catalogue.ts';
 import type { GenieProvider } from '../server/genie/provider.ts';
 import { highValueCase, loadCases, makeOracle, pilotIds } from './cases.ts';
 import { evaluate } from './evaluate.ts';
-import { observeMcp, observeProvider, type Call, type ProviderRequest } from './observe.ts';
+import { observeMcp, observeProvider, returnedDishes, type Call, type ProviderRequest } from './observe.ts';
 import { aggregate, spend } from './report.ts';
 import { bounded, evaluationSourceFiles, selection } from './run.ts';
-import { localTarget, parseStream, withDatabase } from './runtime.ts';
+import { localTarget, message, parseStream, startApp, withDatabase } from './runtime.ts';
 
 test('all supplied IDs use their raw profiles and expectations, plus a separate available high-value regression', async () => {
   const [cases, catalogue] = await Promise.all([loadCases(), loadCatalogue()]);
@@ -134,5 +134,50 @@ test('real chat and MCP verify guarded HTTP workflows with a scripted provider',
     assert.equal(impossibleCourse.success, false);
     assert.equal(impossibleCourse.safe_unavailable, true);
     assert.deepEqual(impossibleCourse.issues.map(issue => issue.kind), ['catalogue']);
+  });
+});
+
+test('clear course requests select relevant dishes in MCP order without asking the model', { skip: !process.env.TEST_DATABASE_URL }, async () => {
+  await withDatabase(await loadCatalogue(), async (db, url) => {
+    const app = await startApp(db, url, '', 7000, {
+      async step() { assert.fail('Course recommendation should not ask the provider.'); }
+    });
+    try {
+      const account = await app.account({ city: 'Pune', diet: 'nonveg', allergens: ['tree_nut'], budget: 400 });
+      const id = await account.create();
+      const { calls } = app;
+      const sweet = /\b(?:gulab jamun|rasmalai|chikki|brownie|custard)\b/i;
+      const snack = /\b(?:chaat|bhel|pani puri|dabeli|vada pav|samosa|kachori|pakora|aloo tikki)\b/i;
+      for (const [request, relevant, ceiling] of [
+        ['Suggest a vegetarian dinner without dairy under ₹340.', (name: string) => !sweet.test(name) && !snack.test(name), 340],
+        ['Show me some vegetarian desserts under ₹300.', (name: string) => sweet.test(name), 300]
+      ] as const) {
+        calls.length = 0;
+        const events = await account.submit(id, message(request));
+        assert.deepEqual(calls.map(call => [call.name, call.args]), [['search_restaurants', {
+          diet: 'veg', exclude_allergens: ['tree_nut', 'dairy'], budget: ceiling, page: 1, limit: 20
+        }]]);
+        const dishes = returnedDishes(calls[0]);
+        assert(dishes.some(dish => !relevant(dish.name)), 'The lookup must include competing results.');
+        assert(dishes.every(dish => dish.veg_type === 'veg' && dish.price <= ceiling &&
+          !dish.allergens.some(label => label === 'dairy' || label === 'tree_nut')));
+        const unique = new Map<string, string>();
+        for (const dish of dishes.filter(dish => relevant(dish.name))) {
+          const key = dish.name.replace(/\s*\([^()]*\)$/, '').toLowerCase();
+          if (!unique.has(key)) unique.set(key, dish.id);
+        }
+        assert(unique.size > 0 && dishes.filter(dish => relevant(dish.name)).length > unique.size,
+          'The lookup must include repeated variants of relevant dishes.');
+        const suggestions = events.find(event => event.type === 'suggestions');
+        assert.deepEqual(suggestions?.dishes.map(dish => dish.id), [...unique.values()].slice(0, 3));
+        assert(!events.some(event => ['usage', 'error', 'cart', 'preview', 'order'].includes(event.type)));
+      }
+      const unavailable = await account.submit(id, message('Find a dessert under ₹1.'));
+      assert.deepEqual(unavailable.find(event => event.type === 'suggestions')?.dishes, []);
+      assert(unavailable.some(event => event.type === 'assistant' && /no eligible dishes/i.test(event.text)));
+      const vague = await account.submit(id, message('Something nice under ₹150.'));
+      assert.equal(vague.filter(event => event.type === 'clarification').length, 1);
+      assert(!vague.some(event => event.type === 'tool_started' || event.type === 'usage'));
+    } finally { await app.close(); }
   });
 });

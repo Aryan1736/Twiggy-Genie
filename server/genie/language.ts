@@ -15,6 +15,23 @@ function command(text: string) {
     .replace(/\s+please[.!]?$/, '').replace(/[.!]$/, '').trim();
 }
 
+const courseRequest = new RegExp(
+  '^(?:(?:i want|i would like|i[’\']d like|find(?: me)?|show me|suggest|recommend|get me) )?' +
+  '(?:some |an? )?(?:jain |vegetarian |veg )?(desserts?|sweets|lunch|dinner|meals?)' +
+  '(?:\\s+(?:(?:without|no|avoid)\\s+(?:any\\s+)?(?:' + allergenNames + ')' +
+  '|(?:under|within|up to|at most)\\s*(?:inr\\s*|₹\\s*|rs\\.?\\s*)?\\d{1,10}(?: rupees)?))*\\??$'
+);
+
+// Only take over course requests whose qualifiers the host can apply itself.
+export function simpleCourseRequest(text: string) {
+  const value = command(text);
+  const match = courseRequest.exec(value);
+  if (!match) return;
+  const prices = value.match(/\d+/g) ?? [];
+  if (prices.length > 1 || (prices.length === 1 && !budget.safeParse(Number(prices[0])).success)) return;
+  return /^(?:desserts?|sweets)$/.test(match[1]) ? 'dessert' : 'meal';
+}
+
 export type MutationIntent =
   | { kind: 'add'; name: string; count: number; suggested?: boolean }
   | { kind: 'set'; name?: string; count: number }

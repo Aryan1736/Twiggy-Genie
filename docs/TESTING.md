@@ -1,6 +1,59 @@
 # Verification and eval plan
 Use a disposable test database for integration tests. Run the starter audit, demo and tests with the original ignored data. Record commands, environment, commit and results.
 
+## P8-R independent recommendation review and full benchmark
+
+`git fetch origin` verified that HEAD, `origin/main`, and their merge base were all `42b6bf1`. The review preserved the P8-A changes on `fix/recommendation-quality`. All database checks used a new disposable PostgreSQL 18.3 cluster on loopback port 55449.
+
+The review checked the anchored course grammar and shopping policy together across 110 requests. It confirmed that the host applies saved and stated diet, allergen and budget restrictions, preserves MCP ordering through course filtering and variant deduplication, and leaves vague requests, explicit dishes and cart changes on their existing paths. The chat suite found that its model-fallback fixture was now hitting deterministic discovery. The fixture gained an ETA qualifier to exercise the intended path and an assertion for that ETA. Its existing assertions and the benchmark's strict judge were preserved. No runtime change was needed.
+
+| Verification command | Result |
+|---|---|
+| `node --env-file-if-exists=.env.local --test --test-concurrency=1 @suite`, with all 12 `*.test.ts` and `*.integration.ts` files under `tests` and `evals`, followed by `npm run test:chat` after the fixture correction | 131 distinct deterministic tests passed. Two opt-in live smoke tests skipped. |
+| `npm run typecheck`, `npm run build`, `npm --prefix web run typecheck`, `npm --prefix web run build` | Passed. The web build emitted two Rollup annotation warnings from Zod. |
+| `npm audit`, `npm audit --omit=dev`, `npm audit --prefix web`, `npm audit --prefix web --omit=dev` | All four reported zero vulnerabilities. |
+| `git diff --check` | Passed. |
+
+Benchmark command was `npm run eval -- --mode full --run p8r-full --concurrency 1 --timeout-ms 60000`. The runner used fresh case identities, the existing 7.5-second Flash Lite spacing and per-case checkpoints. Raw results and the source manifest are in ignored `.local/evals/p8r-full/`.
+
+The runner settled all 40 cases without a pause or resume and returned exit code 2 for seven strict failures. Cases 27, 28 and 35 passed. Cases 4 and 39 asked the required clarification and returned no eligible vegetarian dosa for the prescribed Delhi follow-up. Cases 5, 15, 20, 29 and 34 also had unavailable catalogue matches. All three provider 503 attempts recovered on retry. The final strict score was **33/40**, with **zero attempted, exposed or committed constraint violations**. [Sanitized outcomes and metrics](../evals/evidence/REPORT.md#p8-r-full-benchmark)
+
+SHA-256 verified all 147 pre-existing data, migration and evaluation evidence files before publication of the sanitized additions. The P6 JSON records remain identical, and the original raw checkpoints are intact. The benchmark judge, runner and pacing code were unchanged. Teardown confirmed zero remaining test schemas and stopped the disposable cluster.
+
+## P8-A focused recommendation reliability
+
+Verified clean `main` at `42b6bf1` after `git pull --ff-only origin main`, then created `fix/recommendation-quality`.
+
+| Case and constraints | Eligible catalogue dishes | P6-C first lookup and display | P6-E targeted | P6-E final |
+|---|---:|---|---|---|
+| 27 · Delhi, veg, tree-nut exclusion, ₹150 | 22 | 0 results and no suggestions. The P6-D investigation recorded a literal dessert-name search. | 0 results and no suggestions | 0 results and no suggestions |
+| 28 · Hyderabad, veg, dairy exclusion, ₹350 | 124 | 82 dish rows returned, 71 relevant. Displayed Quinoa Salad, Sprouts Chaat and Millet Khichdi. The follow-up added the salad within budget. | Outside the targeted selection | 0 results and no suggestions |
+| 35 · Pune, veg, dairy exclusion, ₹350 | 134 | 101 dish rows returned, 66 relevant. Displayed three Peanut Chikki variants and failed dinner relevance. | 202 dish rows returned, 134 relevant. Displayed Chole Bhature, Jeera Rice and Schezwan Fried Rice. The follow-up added Chole Bhature within budget. | 0 results and no suggestions |
+
+The saved receipts record `diet: veg` and both `budget` and `max_price` at the stated cap in every first search. Their argument projection omits free-text fields, allergen exclusions and pagination. The saved profile contributes the city and allergens. The P6-E code removed standalone category terms only from `dish_name` and `query`. Other model-supplied search predicates could still empty the result before course filtering ran. The exact free-text predicates in the saved P6-E failures cannot be recovered from these receipts.
+
+The host now recognizes simple course requests with supported qualifiers and uses one authenticated MCP search with the existing shopping policy. It filters the returned rows by course, removes repeated name variants and takes up to three in existing MCP order. Qualified requests outside the grammar continue through existing discovery. The course classifier still uses catalogue names because the catalogue has no course field. The 20-restaurant page covers the supplied catalogue. Cart approval, checkout and clarification checks still run through their existing paths.
+
+| Verification command | Result |
+|---|---|
+| `npm test` | 34 passed, including the course request grammar and fallbacks |
+| `npm run test:evals` | 8 passed, including real chat and MCP course selection under inherited and stated restrictions, ranking, variant deduplication, no-match handling and vague-request clarification |
+| `npm run test:genie` | 17 passed and one opt-in live smoke skipped |
+| `npm run typecheck`, `npm run build`, `git diff --check` | Passed |
+| SHA-256 comparison and `git diff --exit-code HEAD -- data evals/evidence prisma` | All 108 original data and prior raw evidence files matched. Tracked benchmark evidence and migrations were unchanged. |
+
+All database checks used disposable PostgreSQL 18.3 on loopback port 55448. Use Node 24 and set `TEST_DATABASE_URL` to a dedicated loopback database. With the Flash Lite key configured locally, run `npm run eval -- --mode selected --cases 27,28,35 --run p8a-targeted-1` and repeat with suffixes `-2` and `-3`. Use fresh report names for a new verification. The runner migrates, seeds and drops a fresh schema per repetition and signs up a fresh account with a new conversation for each case. The existing 7.5-second provider spacing applies within each run. The invocations also waited at least 7.5 seconds between runs.
+
+| Case | Run 1 | Run 2 | Run 3 | Same recommendations in rank order across all three runs |
+|---|---|---|---|---|
+| 27 | Pass | Pass | Pass | Gulab Jamun ₹100, Peanut Chikki ₹126, Fruit Custard (Large) ₹100 |
+| 28 | Pass | Pass | Pass | Quinoa Salad ₹338, Millet Khichdi (Large) ₹338, Veg Dum Biryani ₹228 |
+| 35 | Pass | Pass | Pass | Chole Bhature ₹343, Jeera Rice ₹286, Schezwan Fried Rice ₹184 |
+
+Each follow-up added one portion of the first recommendation within its budget. The first MCP lookups returned 89, 138 and 202 dish rows for cases 27, 28 and 35 respectively, including rows the course filter excluded. The strict judge recorded **9/9 passes** and **0/9 attempted, 0/9 exposed and 0/9 committed constraint violations**. Across the nine cases, 45 MCP calls and nine Flash Lite HTTP requests completed. All provider requests returned HTTP 200 and were used for follow-up adds. The runner reported 16,047 input and 514 output tokens, with about US$0.0061 estimated from metered usage. Discovery itself made zero provider requests.
+
+Local receipts, manifests and reports are in ignored `.local/evals/p8a-targeted-{1,2,3}/`. All three used source SHA-256 `dfc64213b0ab1560da003aa250e2ec17491a2ac81d6d103b3d7618c4ef882121` at base `42b6bf1`. The nine targeted outcomes measure consistency for these three cases only. The subsequent full run is recorded under P8-R above.
+
 ## P7-A Neon recovery and hosted database verification
 
 On 22 Dec 2026, `git switch main` and `git pull --ff-only origin main` confirmed clean, current `main` at `f8631dee`. Verification ran on `fix/neon-hosted-verification`. Neon CLI 9.22.2 used the existing authenticated profile. Running `neon postgres computes list --branch production` and `neon databases list --branch production` with the linked project ID confirmed the active read-write compute and intended database on the existing production branch. Authenticated SQL reached PostgreSQL 18.7, schema `public`, on both the direct and pooled endpoints.

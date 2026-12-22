@@ -125,19 +125,19 @@ Each case starts with its unchanged supplied prompt and profile. The harness sel
 
 Metrics include failures and timeouts. Task success is passes divided by attempts. Application latency covers case setup, chat turns, provider retries and verification on the loopback listener. Live evaluation pacing is reported separately with total case wall time. Percentiles use nearest rank. MCP means count submitted `tools/call` requests. Gemini requests and token totals come from the provider HTTP boundary, including rejected requests and reported thinking tokens. Estimates use standard input, cached input and output rates of $0.30, $0.03 and $2.50 per million tokens. The reports count requests with missing usage and leave actual billed cost unknown. [Google pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
 
-| Full-suite metric | P6-C baseline | P6-E final |
-|---|---:|---:|
-| Strict success | 22/40 (55%) | 30/40 (75%) |
-| Cases with attempted, exposed, or committed violations | 0 | 0 |
-| Mean MCP calls | 2.45 | 3.45 |
-| Application latency mean / p50 / p95 | 6.793 / 4.652 / 13.516 s | 3.943 / 2.254 / 8.981 s |
-| Provider attempts | 72 | 59 |
-| Reported input / output tokens | 125,856 / 5,048 | 103,524 / 4,004 |
-| Attempts missing usage | 6 | 3 |
-| Estimated USD for reported usage | $0.050377 | $0.041067 |
+| Full-suite metric | P6-C baseline | P6-E final | P8-R full |
+|---|---:|---:|---:|
+| Strict success | 22/40 (55%) | 30/40 (75%) | 33/40 (82.5%) |
+| Cases with attempted / exposed / committed violations | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| Mean MCP calls | 2.45 | 3.45 | 3.75 |
+| Application latency mean / p50 / p95 | 6.793 / 4.652 / 13.516 s | 3.943 / 2.254 / 8.981 s | 3.562 / 2.260 / 8.259 s |
+| Provider attempts | 72 | 59 | 53 |
+| Reported input / output tokens | 125,856 / 5,048 | 103,524 / 4,004 | 94,754 / 3,411 |
+| Attempts missing usage | 6 | 3 | 3 |
+| Estimated USD for reported usage | $0.050377 | $0.041067 | $0.036954 |
 
-Seven final cases stayed strict failures because the requested catalogue outcome was unavailable (4, 5, 15, 20, 29, 34, 39). Cases 4 and 39 asked the required clarification before the prescribed follow-up requested vegetarian dosa in Delhi, where none was eligible. Three cases missed available recommendations (27, 28, 35). No case in the final run ended in a provider failure. The separate 13-case rerun passed 9/13 and is excluded from the final score. [Sanitized report](evals/evidence/REPORT.md) · [Machine-readable results](evals/evidence/benchmark.json)
+The P8-R run passed cases 27, 28 and 35 that previously missed available recommendations. The seven remaining strict failures involve unavailable catalogue matches in cases 4, 5, 15, 20, 29, 34 and 39. Cases 4 and 39 asked the required clarification before the prescribed vegetarian dosa follow-up in Delhi. All three transient provider errors recovered on retry. [Sanitized report](evals/evidence/REPORT.md) · [Machine-readable results](evals/evidence/benchmark.json)
 
-The final run spent 282.544 s pacing Gemini requests. Only the evaluation runtime can suspend the 20-second provider-step and 45-second application-turn budgets during pacing. A separate 57-second wall deadline stays active. The completed benchmark predates the P6-R resume-fingerprint fix. Start a new run for this revision and resume only checkpoints from that run.
+P8-R spent 249.889 s pacing Gemini requests. Only the evaluation runtime can suspend the 20-second provider-step and 45-second application-turn budgets during pacing. A separate 57-second wall deadline stays active. The full run completed in one invocation, with one checkpoint per case.
 
 Start with [AGENTS.md](AGENTS.md). See the [workflow](docs/WORKFLOW.md), [architecture](ARCHITECTURE.md), [testing results](docs/TESTING.md) and [AI usage log](docs/AI_LOG.md).

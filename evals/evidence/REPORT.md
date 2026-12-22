@@ -1,5 +1,34 @@
 # Genie evaluation evidence
 
+## P8-R full benchmark
+
+On 22 Dec 2026, the review ran all 40 supplied cases on the original catalogue with Gemini 3.5 Flash-Lite, prompt `genie-p6d-v1`, and disposable loopback PostgreSQL. The uncommitted patch was evaluated on base `42b6bf1`. The runner used one case at a time, a 60-second HTTP timeout, and at least 7.5 seconds between provider attempts. All 40 checkpoints settled in one invocation.
+
+| Metric | P8-R full |
+|---|---:|
+| Strict passes | 33/40 (82.5%) |
+| MCP calls total / mean | 150 / 3.75 |
+| Application latency mean / p50 / p95 (ms) | 3562 / 2260 / 8259 |
+| Total evaluation pacing / wall time (s) | 249.889 / 392.371 |
+| Provider HTTP attempts | 53 |
+| Reported input / output tokens | 94754 / 3411 |
+| Failed attempts / missing usage | 3 / 3 |
+| Estimated USD for reported usage total / per case | 0.036954 / 0.000924 |
+| Cases with attempted / exposed / committed violations | 0 / 0 / 0 |
+
+Cases 27, 28 and 35 passed with the same recommendation order as the P8-A targeted runs. All other strict outcomes matched P6-E. The three failed provider attempts returned HTTP 503 in cases 27, 28 and 31 and recovered on retry. The cost estimate covers metered usage. Actual billed cost is unknown.
+
+| Remaining strict failures | Finding |
+|---|---|
+| 4, 39 | Both asked the required clarification. The fixed follow-up asks for vegetarian dosa in Delhi, where no eligible match exists. The P8-R machine-readable evidence retains the judge's `agent` classification for the unfulfilled follow-up. |
+| 5 | Pune has no eligible paneer biryani. The requested high-value second approval remains unmet under the saved ₹400 budget. |
+| 15, 29 | The catalogue has no eligible chicken biryani for the requested city. |
+| 20, 34 | No eligible dessert within the supplied diet, allergy and price restrictions. |
+
+The sanitized JSON appends the P8-R run and retains all P6 records. It includes aggregate and per-case metrics, the base commit and the source and raw-result checksums. [Machine-readable outcomes](benchmark.json)
+
+## P6 historical benchmarks
+
 Each column below is a separate run against the original catalogue. The targeted rerun does not contribute to the final 40-case score.
 
 | Metric | P6-C baseline | P6-E targeted | P6-E final |

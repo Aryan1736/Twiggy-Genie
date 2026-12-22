@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mutationIntent, shoppingFromText, unsupportedAllergy, wantsPreview } from '../server/genie/language.ts';
+import { mutationIntent, shoppingFromText, simpleCourseRequest, unsupportedAllergy, wantsPreview } from '../server/genie/language.ts';
 import { redact } from '../server/genie/redaction.ts';
+
+test('only unambiguous course requests with supported qualifiers bypass model search', () => {
+  assert.equal(simpleCourseRequest("I'd like a dessert within ₹240 without tree nuts."), 'dessert');
+  assert.equal(simpleCourseRequest('Please suggest a Jain meal under INR 320?'), 'meal');
+  for (const text of [
+    'Something nice under 300', 'Find mango kulfi', 'Find Chinese dinner', 'Dinner from Grill Cafe',
+    'Dinner in Mumbai', 'Dinner within 20 minutes', 'No dessert', 'Add a dessert',
+    'Dessert if it is under 180', 'Dessert without sesame', 'Dessert under 9999999999'
+  ]) assert.equal(simpleCourseRequest(text), undefined, text);
+});
 
 test('explicit cart grammar separates a concrete change from checkout and conditional language', () => {
   assert.deepEqual(mutationIntent('Please add one Mysore Masala Dosa (Regular).'), {

@@ -352,8 +352,9 @@ test('course discovery interprets literal category proposals and selects eligibl
     return { output: { type: 'tool', name: 'search_restaurants', args: { dish_name, limit: 1 } } };
   } });
   try {
-    for (const config of [{ city: 'Bengaluru' as const, text: 'Find a dessert under 150.', allergens: ['tree_nut'], ceiling: 150 },
-      { city: 'Pune' as const, text: 'A vegetarian dinner without dairy under 350.', allergens: ['dairy'], ceiling: 350 }]) {
+    // The ETA qualifier keeps these requests on the model-assisted course path.
+    for (const config of [{ city: 'Bengaluru' as const, text: 'Find a dessert under 150 within 90 minutes.', allergens: ['tree_nut'], ceiling: 150 },
+      { city: 'Pune' as const, text: 'A vegetarian dinner without dairy under 350 within 90 minutes.', allergens: ['dairy'], ceiling: 350 }]) {
       const a = await account({ city: config.city, allergens: config.allergens }, local.url);
       const id = await a.create();
       const frames = await submit(a, id, message(config.text));
@@ -367,6 +368,7 @@ test('course discovery interprets literal category proposals and selects eligibl
         assert.equal(dish.veg_type, 'veg');
         assert(!dish.allergens.some(allergen => config.allergens.includes(allergen)));
         assert(option.price <= config.ceiling);
+        assert(option.eta_minutes <= 90);
       }
     }
   } finally { await local.close(); }
