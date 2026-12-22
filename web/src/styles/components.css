@@ -465,8 +465,35 @@
 
 .quick-prompt-card--peach { background-color: var(--color-pale-peach); }
 .quick-prompt-card--yellow { background-color: var(--color-pale-yellow); }
+.quick-prompt-card--haldi { background-color: var(--color-haldi); }
 .quick-prompt-card--mint { background-color: var(--color-pale-mint); }
 .quick-prompt-card--rice { background-color: var(--color-rice); }
+
+.welcome-context {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.welcome-context-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+.welcome-weather-attribution {
+  font-size: 12px;
+  color: var(--color-muted-ink);
+  margin: 0;
+}
+
+.welcome-weather-attribution a {
+  color: var(--color-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 
 .welcome-pillars {
   display: flex;

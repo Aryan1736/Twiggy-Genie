@@ -1,3 +1,4 @@
+import type { MealPeriod, WeatherCondition } from '../../shared/context.ts';
 import type { ShoppingConstraints } from '../../shared/genie.ts';
 import { budget } from '../../shared/http.ts';
 import { canonicalAllergen, isKnownAllergen } from '../domain/policy.ts';
@@ -514,4 +515,82 @@ export function shoppingFromText(text: string, current: ShoppingConstraints): Sh
     next.min_spice = 3;
   }
   return next;
+}
+
+export interface ContextualIntent {
+  kind: 'time' | 'weather' | 'both';
+  explicitMeal?: MealPeriod;
+  userWeather?: WeatherCondition;
+}
+
+const HISTORY_PHRASE_RE = /\b(?:based on|from) (?:my (?:(?:past|previous|recent) orders|order history)|what i usually order)\b/i;
+
+/**
+ * Conservatively detect time- and weather-aware recommendation requests in English,
+ * Roman Hinglish, and Devanagari Hindi. Never overrides consent, cart mutations,
+ * order tracking/cancellation, explicit history requests, or named dish lookups.
+ */
+export function contextualRequest(text: string): ContextualIntent | undefined {
+  const value = command(text).replace(/[?।!]+$/u, '').trim();
+  if (!value) return;
+  if (HISTORY_PHRASE_RE.test(value)) return;
+  if (mutationIntent(text) || wantsPreview(text)) return;
+  if (orderRequest(text)) return;
+  if (NEGATED_OR_CONDITIONAL_MUTATION.test(value)) return;
+  // Never hijack explicit named dish requests or restaurant-scoped lookups.
+  if (requestedDish(text)) return;
+  if (uRegex(`${UB_START}(?:from|at)${UB_END}`).test(value)) return;
+  // Reject ambiguous multiple prices.
+  const times = uRegex(`${UB_START}\\d{1,3}\\s*(?:minutes?|mins?|मिनट)${UB_END}`, 'gu');
+  const prices = value.replace(times, '').match(/\d+/g) ?? [];
+  if (prices.length > 1 || prices.some(p => !budget.safeParse(Number(p)).success)) return;
+
+  // Reject explicit cuisines so e.g. "Chinese dinner" stays on ordinary discovery.
+  if (/\b(?:chinese|south indian|north indian|biryani|seafood|street food|desserts?|healthy)\b/i.test(value)) return;
+
+  const isWeatherQuery = uRegex(
+    `${UB_START}(?:weather|mausam|मौसम)${UB_END}`
+  ).test(value);
+
+  let userWeather: WeatherCondition | undefined;
+  if (uRegex(`${UB_START}(?:rainy|rain|raining|monsoon|baarish|barish|barsaat|बारिश|बरसात)${UB_END}`).test(value)) {
+    userWeather = 'RAINY';
+  } else if (uRegex(`${UB_START}(?:hot|heat|summer|sunny|garmi|गर्मी|धूप)${UB_END}`).test(value)) {
+    userWeather = 'HOT';
+  } else if (uRegex(`${UB_START}(?:cold|cool|chilly|winter|thand|thanda mausam|ठंड|सर्दी)${UB_END}`).test(value)) {
+    userWeather = 'COOL';
+  }
+
+  let explicitMeal: MealPeriod | undefined;
+  if (uRegex(`${UB_START}(?:breakfast|morning|subah|nashta|naashta|सुबह|नाश्ता|नाश्ते)${UB_END}`).test(value)) {
+    explicitMeal = 'breakfast';
+  } else if (uRegex(`${UB_START}(?:lunch|afternoon|noon|dopahar|दोपहर|लंच)${UB_END}`).test(value)) {
+    explicitMeal = 'lunch';
+  } else if (uRegex(`${UB_START}(?:evening snacks?|afternoon snacks?|snacks?|shaam|शाम|स्नैक|स्नैक्स)${UB_END}`).test(value)) {
+    explicitMeal = 'afternoon_snack';
+  } else if (uRegex(`${UB_START}(?:dinner|evening|tonight|night|raat|रात|डिनर)${UB_END}`).test(value) &&
+    !uRegex(`${UB_START}(?:late[ -]?night|midnight|आधी रात|देर रात)${UB_END}`).test(value)) {
+    explicitMeal = 'dinner';
+  } else if (uRegex(`${UB_START}(?:late[ -]?night|midnight|आधी रात|देर रात)${UB_END}`).test(value)) {
+    explicitMeal = 'late_night';
+  }
+
+  const isRightNow = uRegex(
+    `(?:what should i eat (?:right )?now|eat right now|right now|abhi kya kha(?:un|oo|oon|yen)|अभी क्या खा(?:ऊं|ऊँ|एं))`
+  ).test(value);
+
+  const hasWeather = isWeatherQuery || userWeather !== undefined;
+  const hasTime = explicitMeal !== undefined || isRightNow;
+  if (!hasWeather && !hasTime) return;
+
+  // Ensure the message is a recommendation/suggestion style request (avoid matching arbitrary statements).
+  const isRecommendation = uRegex(
+    `(?:what should i (?:eat|have)|suggest|recommend|ideas?|cravings?|something|anything|kuch|kya\\b|bata|batao|dikhao|chahiye|chaiye|खाऊं|खाऊँ|खाएं|सुझाओ|बताओ|बता|दिखाओ|चाहिए|क्या|options?|picks?|bites?|for |ke liye|के लिए|in this |mein |में |on a )`
+  ).test(value) || /^(?:breakfast|lunch|dinner|snacks?|evening snacks?|afternoon snacks?|late[ -]?night cravings?)$/i.test(value);
+  if (!isRecommendation) return;
+
+  if (hasWeather && hasTime) return { kind: 'both', explicitMeal, userWeather };
+  if (hasWeather) return { kind: 'weather', userWeather };
+  if (isRightNow && !explicitMeal) return { kind: 'both' };
+  return { kind: 'time', explicitMeal };
 }

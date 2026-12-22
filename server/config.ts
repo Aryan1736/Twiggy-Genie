@@ -23,7 +23,8 @@ const configSchema = z.object({
   EVAL_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(2_592_000).default(86400),
   EVAL_RATE_LIMIT: z.coerce.number().int().min(40).max(10_000).default(120),
   GOOGLE_GENERATIVE_AI_API_KEY: z.string().trim().optional(),
-  GENIE_MODEL_ID: z.string().trim().optional()
+  GENIE_MODEL_ID: z.string().trim().optional(),
+  WEATHER_ENABLED: z.string().trim().toLowerCase().pipe(z.enum(['true', 'false'])).default('false').transform(value => value === 'true')
 }).refine(config => {
   const url = URL.parse(config.APP_ORIGIN);
   return url !== null && url.origin === config.APP_ORIGIN &&

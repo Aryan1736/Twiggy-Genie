@@ -152,3 +152,11 @@ The Genie chat composer supports optional browser-native speech input (`SpeechRe
 - **Safety:** Recognized transcripts populate the editable composer, preserve existing typed text, and **never** auto-submit or authorize cart/checkout actions. A spoken "yes" or "haan" still requires manual review and explicit submission.
 - **Read-aloud:** Settled Genie responses include an explicit Read aloud / Stop button. Optional auto-read is disabled by default. Playback never reads provisional streaming fragments, raw tool traces, JSON, confirmation IDs, tokens, or internal errors.
 - **Privacy & compatibility:** No microphone audio is recorded, stored, or uploaded to Twiggy. Browser speech recognition may send audio to vendor/browser speech services. HTTPS is required outside localhost. Unsupported browsers and denied microphone permissions fall back cleanly to the normal text composer. [Architecture](ARCHITECTURE.md#voice-ordering-browser-native) · [Frontend guide](docs/FRONTEND.md#voice-ordering-bonus-p11-a)
+
+## Time and weather-aware recommendations (P14)
+
+Genie supports deterministic time-of-day (`Asia/Kolkata`) and optional Open-Meteo weather-aware food suggestions integrated into the authenticated `/api/genie/context` endpoint, contextual chat discovery (English, Hinglish, Hindi), and the Genie Street welcome screen.
+
+- **Disabled by default:** `WEATHER_ENABLED=false` ensures zero unexpected outbound requests in tests, CI, or unreviewed public demos. Set `WEATHER_ENABLED=true` explicitly in ignored `.env.local` to enable live Open-Meteo weather lookups.
+- **Privacy & attribution:** Only fixed city-level coordinates for the 6 supported catalogue cities are sent to Open-Meteo—never user IDs, addresses, exact delivery coordinates, diet, allergens, or chat content. Valid weather displays visible Open-Meteo (`CC BY 4.0`) attribution.
+- **Safety:** Contextual ranking only reorders eligible results returned by authenticated MCP `search_restaurants` and never overrides saved constraints, explicit dishes, or checkout consent. [Context guide](docs/CONTEXT.md)

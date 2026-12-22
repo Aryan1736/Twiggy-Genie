@@ -15,7 +15,11 @@ import { cartItemQuestion, ownedOrderReference, resolveAction, type Call } from 
 import { categoryTerm, discoveryReply, foodCategory, foodPreferenceQuestion, lacksFoodPreference, matchesFoodCategory, type FoodCategory } from './discovery.ts';
 import { createGeminiProvider, providerTimeoutMs } from './gemini.ts';
 import { executionBudget, pauseForPacing, type ExecutionBudget } from './execution-budget.ts';
-import { detectResponseLanguage, mutationIntent, normalized, orderRequest, preferenceRequest, requestedDish, shoppingFromText, simpleCourseRequest, unsupportedAllergy, wantsPreview, type ResponseLanguage } from './language.ts';
+import { buildGenieContextResponse, contextualIntroText, rankByContext, type WeatherSourceKind } from '../context/recommendations.ts';
+import { resolveTimeContext } from '../context/time.ts';
+import { createWeatherProvider, type WeatherProvider } from '../context/weather.ts';
+import { catalogueCity } from '../../shared/http.ts';
+import { contextualRequest, detectResponseLanguage, mutationIntent, normalized, orderRequest, preferenceRequest, requestedDish, shoppingFromText, simpleCourseRequest, unsupportedAllergy, wantsPreview, type ResponseLanguage } from './language.ts';
 import { createGenieMcp, type AccountPrincipal } from './mcp.ts';
 import { rankByPreferences, readPreferences } from './preferences.ts';
 import {
@@ -45,12 +49,16 @@ class ToolRejection extends Error {
 
 export function createGenie(db: PrismaClient, config: Config, options: {
   provider?: GenieProvider; clock?: () => Date; transportFetch?: typeof fetch;
-  evaluationPacing?: true;
+  evaluationPacing?: true; weatherProvider?: WeatherProvider;
 } = {}) {
   const auth = createAuth(db, config);
   const clock = options.clock ?? (() => new Date());
   const state = createGenieState(db, clock);
   const openMcp = createGenieMcp(auth, config, options.transportFetch);
+  const weatherProvider = options.weatherProvider ?? createWeatherProvider({
+    enabled: config.WEATHER_ENABLED,
+    clock,
+  });
   const provider = options.provider ?? (config.GOOGLE_GENERATIVE_AI_API_KEY
     ? createGeminiProvider(config.GOOGLE_GENERATIVE_AI_API_KEY, config.GENIE_MODEL_ID || undefined) : undefined);
 
@@ -296,7 +304,11 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       else await applyCart(resolved.action, resolved.cart);
       return;
     }
-    const preference = !intent && preferenceRequest(input.text);
+    const course = !intent && simpleCourseRequest(input.text);
+    const rawContextual = !intent ? contextualRequest(input.text) : undefined;
+    const contextual = rawContextual && (!course || rawContextual.kind === 'weather' || rawContextual.kind === 'both')
+      ? rawContextual : undefined;
+    const preference = !intent && !contextual && preferenceRequest(input.text);
     if (preference) {
       const memory = await abortable(readPreferences(db, principal.id, clock()), signal);
       const hasHistory = memory.dishes.size > 0 || memory.cuisines.size > 0;
@@ -315,6 +327,48 @@ export function createGenie(db: PrismaClient, config: Config, options: {
         return;
       }
     }
+    if (contextual) {
+      const now = clock();
+      const time = resolveTimeContext(now);
+      const mealPeriod = contextual.explicitMeal ?? time.mealPeriod;
+      let weatherCondition = contextual.userWeather;
+      let weatherSource: WeatherSourceKind = contextual.userWeather ? 'user_stated' : 'none';
+      let weatherUnavailable = false;
+      let temperatureC: number | undefined;
+      if (contextual.kind === 'weather' || contextual.kind === 'both') {
+        const weatherResult = await weatherProvider.getCurrent(city);
+        if (weatherResult.status === 'available') {
+          temperatureC = weatherResult.weather.temperature_c;
+          if (!contextual.userWeather) {
+            weatherCondition = weatherResult.weather.condition;
+            weatherSource = 'provider';
+          } else if (weatherResult.weather.condition === contextual.userWeather) {
+            // Provider observation corroborates user-stated weather.
+            weatherSource = 'provider';
+          }
+        } else if (!contextual.userWeather) {
+          weatherUnavailable = true;
+        }
+      }
+      const memory = await abortable(readPreferences(db, principal.id, now), signal);
+      const hasHistory = memory.dishes.size > 0 || memory.cuisines.size > 0;
+      const data = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
+      groundContextualDiscovery({
+        data,
+        events,
+        city,
+        mealPeriod,
+        weatherCondition,
+        weatherSource,
+        weatherUnavailable,
+        temperatureC,
+        privateValues,
+        lang,
+        memory: hasHistory ? memory : undefined,
+      });
+      changes.clarification = null;
+      return;
+    }
     if (!intent && lacksFoodPreference(input.text)) {
       clarify(foodPreferenceQuestion);
       return;
@@ -328,7 +382,6 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       changes.clarification = null;
       return;
     }
-    const course = !intent && simpleCourseRequest(input.text);
     if (course) {
       const data = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
       groundDiscovery({ data }, events, course, privateValues, false, course, undefined, lang);
@@ -497,6 +550,15 @@ export function createGenie(db: PrismaClient, config: Config, options: {
   }
 
   return {
+    async context(req: Request) {
+      const principal = await account(req);
+      const parsedCity = catalogueCity.safeParse(principal.profile.city);
+      if (!parsedCity.success) throw unauthenticated();
+      const now = clock();
+      const time = resolveTimeContext(now);
+      const weatherResult = await weatherProvider.getCurrent(parsedCity.data);
+      return buildGenieContextResponse(parsedCity.data, time, weatherResult, now);
+    },
     async create(req: Request) { return state.create((await account(req)).id); },
     async list(req: Request, page?: ListPage) { return state.list((await account(req)).id, page); },
     async history(req: Request, id: string, page?: HistoryPage) { return state.history((await account(req)).id, z.uuid().parse(id), page); },
@@ -635,6 +697,87 @@ function groundDiscovery(result: DiscoveryResult, events: Receipt, target?: stri
       `${target ? `“${safeTarget}”` : 'Is search'} ke liye aapke current restrictions ke andar koi eligible dish nahi mili. Kaunsi related dish ya restaurant dekhna chahenge?`,
       `${target ? `“${safeTarget}”` : 'इस खोज'} के लिए आपके वर्तमान प्रतिबंधों में कोई उपयुक्त डिश नहीं मिली। आप कौन सी संबंधित डिश या रेस्तरां देखना चाहेंगे?`
     ) });
+  return true;
+}
+
+function groundContextualDiscovery(params: {
+  data: McpOutput<'search_restaurants'>;
+  events: Receipt;
+  city: string;
+  mealPeriod: Parameters<typeof contextualIntroText>[0]['mealPeriod'];
+  weatherCondition?: Parameters<typeof contextualIntroText>[0]['weatherCondition'];
+  weatherSource: WeatherSourceKind;
+  weatherUnavailable: boolean;
+  temperatureC?: number;
+  privateValues: readonly (string | null | undefined)[];
+  lang: ResponseLanguage;
+  memory?: Awaited<ReturnType<typeof readPreferences>>;
+}) {
+  const { data, events, city, mealPeriod, weatherCondition, weatherSource, weatherUnavailable, temperatureC, privateValues, lang, memory } = params;
+  const t = (en: string, hinglish: string, hi: string) => lang === 'hi' ? hi : lang === 'hinglish' ? hinglish : en;
+  const dishes = discoveryDishes(data);
+  if (dishes.length === 0) {
+    events.push({ type: 'suggestions', dishes: [] });
+    events.push({
+      type: 'assistant',
+      text: t(
+        `No eligible dishes are available in ${city} with your current restrictions.`,
+        `${city} mein aapke current restrictions ke andar koi eligible dish available nahi hai.`,
+        `${city} में आपके वर्तमान प्रतिबंधों के अनुसार कोई उपयुक्त डिश उपलब्ध नहीं है।`
+      ),
+    });
+    return true;
+  }
+
+  const prefTieBreak = memory
+    ? (a: typeof dishes[number], b: typeof dishes[number]) => {
+        const compare = (left?: { count: number; recent: number }, right?: { count: number; recent: number }) =>
+          (right?.count ?? 0) - (left?.count ?? 0) || (right?.recent ?? 0) - (left?.recent ?? 0);
+        return compare(memory.dishes.get(a.id), memory.dishes.get(b.id)) ||
+          compare(memory.cuisines.get(normalized(a.cuisine)), memory.cuisines.get(normalized(b.cuisine)));
+      }
+    : undefined;
+
+  const ranked = rankByContext(dishes, { mealPeriod, weatherCondition }, prefTieBreak);
+  const hasExactMatch = ranked.some(r => r.score > 0);
+
+  // Deduplicate by normalized base dish name for variety, keeping top 3.
+  const seen = new Set<string>();
+  const selected = ranked
+    .map(r => r.dish)
+    .filter(dish => {
+      const base = normalized(dish.name.replace(/\s*\([^()]*\)$/, ''));
+      if (seen.has(base)) return false;
+      seen.add(base);
+      return true;
+    })
+    .slice(0, 3);
+
+  const options = selected.map(({ id, restaurant_id, restaurant_name, name, price, eta_minutes }) => ({
+    id,
+    restaurant_id,
+    restaurant_name: redact(restaurant_name, privateValues).slice(0, 180),
+    name: redact(name, privateValues).slice(0, 180),
+    price,
+    eta_minutes,
+  }));
+
+  const intro = contextualIntroText({
+    lang,
+    city,
+    mealPeriod,
+    weatherCondition,
+    weatherSource,
+    weatherUnavailable,
+    temperatureC,
+    isFallback: !hasExactMatch,
+  });
+
+  events.push({ type: 'suggestions', dishes: options });
+  events.push({
+    type: 'assistant',
+    text: intro + options.map(dish => `${dish.name} (${dish.id}) from ${dish.restaurant_name}, ₹${dish.price}, estimated ${dish.eta_minutes} min`).join('\n'),
+  });
   return true;
 }
 

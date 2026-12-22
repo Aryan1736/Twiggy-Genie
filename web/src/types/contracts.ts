@@ -15,6 +15,14 @@ export type {
   PreviewDisplay as PreviewDisplayDto,
   ShoppingConstraints as ShoppingConstraintsDto,
 } from '../../../shared/genie.ts';
+export type {
+  ContextAttribution as ContextAttributionDto,
+  ContextualPrompt as ContextualPromptDto,
+  GenieContextResponse as GenieContextDto,
+  MealPeriod,
+  WeatherCondition,
+  WeatherSummary as WeatherSummaryDto,
+} from '../../../shared/context.ts';
 export type { McpToolName } from '../../../shared/mcp.ts';
 
 export const CATALOGUE_CITIES = [

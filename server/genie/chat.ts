@@ -3,6 +3,7 @@ import type { RequestHandler, Response } from 'express';
 import { z } from 'zod';
 import { chatFrame, chatId, chatTurn, conversationCreated, conversationHistory, conversationList,
   conversationQuery, historyQuery, type ChatFrame } from '../../shared/chat.ts';
+import { genieContextResponse } from '../../shared/context.ts';
 import { genieMessage, type GenieEvent } from '../../shared/genie.ts';
 import { ApiError, unauthenticated } from '../errors.ts';
 import type { createGenie } from './service.ts';
@@ -34,6 +35,10 @@ export function createChatApi(genie: Genie, protectBrowserWrite: RequestHandler,
   router.use((req, _res, next) => {
     if (req.get('authorization') !== undefined) throw unauthenticated();
     next();
+  });
+  router.get('/context', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(genieContextResponse.parse(await genie.context(req)));
   });
   router.post('/conversations', protectBrowserWrite, jsonOnly, json, async (req, res) => {
     z.strictObject({}).parse(req.body);
