@@ -2,23 +2,31 @@ import { createGoogle } from '@ai-sdk/google';
 import { APICallError, generateText, jsonSchema, tool, type ModelMessage } from 'ai';
 import { z } from 'zod';
 import { proposedAction } from '../../shared/genie.ts';
+import { geminiError, retryGemini, type RequestGate } from './gemini-retry.ts';
 import { ProviderFailure, type GenieProvider, type ProviderInput } from './provider.ts';
 import { genieInstructions, geniePromptVersion } from './prompt.ts';
 
 export const defaultGeminiModel = 'gemini-3.5-flash-lite';
-export const providerTimeoutMs = 12_000;
+export const providerTimeoutMs = 20_000;
 const proposalName = 'propose_cart_action';
 const proposalInput = z.strictObject({ action_json: z.string().min(1).max(800) });
 
-export function createGeminiProvider(apiKey: string, modelId = defaultGeminiModel): GenieProvider {
-  const google = createGoogle({ apiKey });
+export function createGeminiProvider(apiKey: string, modelId = defaultGeminiModel, transportFetch?: typeof fetch,
+  gate?: RequestGate): GenieProvider {
   const beginTurn = (): GenieProvider['step'] => {
     const exchange: ModelMessage[] = [];
     let pending: { id: string; name: string } | undefined;
     return async (input: ProviderInput) => {
-      const deadline = AbortSignal.timeout(providerTimeoutMs);
-      const signal = AbortSignal.any([input.signal, deadline]);
       const started = performance.now();
+      // The host supplies its deadline and abort signal. A direct adapter caller gets the same step cap.
+      const expires = input.deadline ?? started + providerTimeoutMs;
+      const directTimeout = input.deadline === undefined ? AbortSignal.timeout(providerTimeoutMs) : undefined;
+      const signal = directTimeout ? AbortSignal.any([input.signal, directTimeout]) : input.signal;
+      const pause = input.pauseForPacing;
+      // The signal still carries the evaluation wall limit and caller cancellation while budgets are paused.
+      const requestGate: RequestGate | undefined = gate && pause ? signal => pause(() => gate(signal, Infinity)) : gate;
+      const google = createGoogle({ apiKey, fetch: retryGemini(transportFetch ?? fetch, signal,
+        input.currentDeadline ?? expires, input.onRequest, requestGate) });
       try {
         if (!/^gemini-[a-z0-9][a-z0-9.-]{0,79}$/.test(modelId)) throw new ProviderFailure('PROVIDER_MODEL');
         if (pending) {
@@ -82,18 +90,22 @@ export function createGeminiProvider(apiKey: string, modelId = defaultGeminiMode
         return { ...metrics, output: { type: 'tool', name: call.toolName, args: call.input } };
       } catch (error) {
         if (input.signal.aborted) throw new ProviderFailure('TURN_CANCELLED');
-        if (deadline.aborted) throw new ProviderFailure('PROVIDER_TIMEOUT');
+        if (directTimeout?.aborted) throw new ProviderFailure('PROVIDER_TIMEOUT');
         if (error instanceof ProviderFailure) throw error;
         if (APICallError.isInstance(error)) {
           const status = error.statusCode;
           if (status === 401 || status === 403) throw new ProviderFailure('PROVIDER_AUTH');
           if (status === 404) throw new ProviderFailure('PROVIDER_MODEL');
-          if (status === 429) throw new ProviderFailure('PROVIDER_RATE_LIMIT');
+          if (status === 429) {
+            let body: unknown;
+            try { body = JSON.parse(error.responseBody ?? ''); } catch { /* The response can be empty or non-JSON. */ }
+            throw new ProviderFailure(geminiError(body).exhausted ? 'PROVIDER_QUOTA_EXHAUSTED' : 'PROVIDER_RATE_LIMIT');
+          }
           if (status && status >= 500) throw new ProviderFailure('PROVIDER_UNAVAILABLE');
         }
         throw new ProviderFailure('PROVIDER_INVALID_RESPONSE');
       }
     };
   };
-  return { beginTurn, step: input => beginTurn()(input) };
+  return { reportsRequests: true, beginTurn, step: input => beginTurn()(input) };
 }

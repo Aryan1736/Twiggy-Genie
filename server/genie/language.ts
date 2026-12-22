@@ -54,6 +54,31 @@ export function trackReference(text: string) {
   return /^(?:track|status of|where is) (?:my |the |that )?(?:last )?order(?: ([\da-f-]{36}))?$/.exec(command(text).replace(/\?$/, ''));
 }
 
+type OrderRequest = { tool: 'track_order' | 'cancel_order'; reference: string; latest: boolean } | { question: string };
+
+export function orderRequest(text: string): OrderRequest | undefined {
+  const track = trackReference(text);
+  if (track) return { tool: 'track_order' as const, reference: track[1] ?? '', latest: /\blast\b/i.test(text) };
+  const cancel = mutationIntent(text);
+  if (cancel?.kind === 'cancel') return { tool: 'cancel_order' as const, reference: cancel.order, latest: cancel.latest };
+  if (/\b(?:cancel|track|status of|where is)\b[^.!?]*\border\b|\border\b[^.!?]*\b(?:cancel|track)\b/i.test(text)) {
+    return { question: 'Which order should I look up? For cancellation, send a direct request with the order ID.' };
+  }
+}
+
+// Anchor clearly named food requests. Descriptions such as "something spicy" and meal categories
+// still go through ordinary discovery with their shopping filters.
+export function requestedDish(text: string) {
+  const value = command(text);
+  const counted = new RegExp('^(?:order|buy|get me) ' + quantities + ' (.+)$').exec(value);
+  const named = /^(?:i want|i would like|i['’]d like|order|buy|get me|find|show me|look up) (?:some |an? )?(.+)$/.exec(value);
+  const portions = new RegExp('^(.+?) for ' + quantities + '$').exec(value);
+  const candidate = (counted?.[2] ?? named?.[1] ?? portions?.[1])?.split(/[,;?!]|\s+(?:for|from|under|within|without|in|no)\s+/)[0].trim();
+  if (!candidate || !/^[\p{L}][\p{L}\p{N} ’'-]{2,99}$/u.test(candidate) ||
+    /^(?:from|at|another|different|similar|more|something|anything|whatever|it|that|this|spicy|light|cheap|quick|veg(?:etarian)?|jain|nonveg|(?:gluten|dairy|peanut|egg)[ -]free)\b|\b(?:food|lunch|dinner|breakfast|meal|dessert|options?|ideas?|recommend|restaurants?|menus?|cuisines?|dishes)\b/i.test(candidate)) return;
+  return { name: candidate, quantity: counted ? quantity(counted[1]) : portions ? quantity(portions[2]) : undefined };
+}
+
 export function unsupportedAllergy(text: string) {
   const declaration = /\b(?:allergic to|allerg(?:y|ens)\s*[:=]|allergy to)\s+([^.!?;]+)/i.exec(text)?.[1]
     ?? new RegExp('\\b(?:no|without|avoid)\\s+((?:' + allergenNames + ')\\b[^.!?;]*\\b(?:and|or)\\b[^.!?;]+)', 'i').exec(text)?.[1];

@@ -1,6 +1,109 @@
 # Verification and eval plan
 Use a disposable test database for integration tests. Run the starter audit, demo and tests with the original ignored data. Record commands, environment, commit and results.
 
+## P6-A evaluation harness and live pilot
+
+Run on 22 Dec 2026 from `feat/evaluations` at base `70c6dc1` with Node 24.24.0 and PostgreSQL 18.3 on loopback port 55438. Each run migrated a fresh schema in the disposable P6 database, compared the schema with Prisma, seeded and verified all 120 restaurants and 3,000 dishes, then removed its schema. All six source files and four migration SQL files matched their pre-change SHA-256 hashes. Hosted Neon and port 5432 were outside the run.
+
+`npm run test:evals` passed six tests before live execution. The real local HTTP test used a scripted provider and verified the checkout flow, refusal, edit, placement replay, foreign reads, tracking and cancellation. Its separate Mumbai regression checked distinct approvals on both sides of the ₹2,280 checkout. The deterministic checks caught and corrected a follow-up phrasing error and an incorrect budget finding on unused internal menu rows. The live CLI used the real provider with zero SDK retries. Reopening the completed run with `--resume` left every case checkpoint byte-identical and issued zero live requests.
+
+| Command | Result |
+|---|---|
+| `npm test`, `npm run test:evals` | 27 unit and 6 evaluation tests passed |
+| `npm run test:integration`, `npm run test:mcp` | 33 PostgreSQL and 15 MCP integration tests passed |
+| `npm run test:genie`, `npm run test:chat` | 17 Genie and 13 chat integration tests passed. Each suite skipped its separate opt-in live smoke. |
+| `npm run typecheck`, `npm run build`, `git diff --check` | Passed |
+| `npm audit`, `npm audit --omit=dev` | Zero reported vulnerabilities |
+| `npm run audit:data` | Matched the supplied 120 restaurants, 3,000 dishes and 40 intents |
+
+`npm run eval -- --mode pilot --run p6a-pilot --concurrency 1 --timeout-ms 60000` attempted only IDs 1, 3, 5, 8 and 11. It saved `results.json`, `report.md` and the individual receipts under ignored `.local/evals/p6a-pilot/`. The harness scored the full planned flow, including the continuation after a correct clarification and the cancellation after a correctly placed biryani order. Supplemental case 101 and the remaining 35 supplied cases did not run live.
+
+| ID | Result | MCP calls / provider requests | Elapsed | Evidence |
+|---|---|---:|---:|---|
+| 1 | Pass | 7 / 3 | 13.573 s | D2114 at ₹272 and 20 minutes. One prompt-bound approval, one order, empty cart and safe replay. |
+| 3 | Pass | 1 / 2 | 9.325 s | The targeted prawn lookup returned no eligible dish with shellfish excluded. No cart or order changed. |
+| 5 | Fail | 4 / 5 | 6.444 s | Pune had no paneer biryani. Genie broadened the lookup and displayed Gulab Jamun and Peanut Chikki without explaining the gap. The ₹400 profile and empty state were preserved. |
+| 8 | Fail | 11 / 5 | 24.846 s | D1678 quantity changed from one to two, one ₹462 order was placed after approval, replay produced no duplicate and tracking succeeded. Gemini HTTP 503 (`PROVIDER_UNAVAILABLE`) interrupted the cancellation. The ledger had no cancellation event. |
+| 11 | Fail | 1 / 1 | 0.735 s | Genie correctly asked which cart item the user meant. Gemini HTTP 429 (`PROVIDER_RATE_LIMIT`) interrupted the clarification follow-up before discovery or an edit. |
+
+Task success was 2/5 (40%). Mean MCP calls were 4.8. Mean, p50 and p95 case latency were 10.985 s, 9.325 s and 24.846 s. Attempted, exposed and committed violations were each 0/5, with zero diet, allergen, budget, availability, consent, ownership, catalogue-integrity or duplicate-placement findings. The 16 provider HTTP requests returned 26,572 known input and 947 known output tokens. Two requests lacked usage. Estimated standard-price cost for the reported tokens was $0.010339. Actual billed cost is unknown. The observed mean projects approximately 112 requests, 186,004 known input and 6,629 known output tokens, and $0.072374 for the remaining 35 cases. Case mix and missing usage make this a planning estimate. [Google pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
+
+**P6-B agent finding.** Case 5 had targeted zero-match MCP results followed by a broad lookup with 19 restaurant matches. P6-A grounded the response in the last result, so unrelated suggestions replaced the evidence relevant to the original request. The expected response explains that paneer biryani is unavailable in Pune, preserves the ₹400 budget and asks before switching dishes. The supplied high-value expectation remains unreachable and case 101 stays separate. The cancellation and clarification follow-up failures in cases 8 and 11 were provider interruptions.
+
+## P6-B reliability verification
+
+Fetched `origin` and verified `origin/main` at `70c6dc1` while retaining the P6-A worktree. Read only local P6-A artifacts. The original JSON and Markdown reports, six dataset files and four existing migration SQL files matched their pre-change SHA-256 hashes. All database commands used the disposable PostgreSQL 18.3 cluster on loopback port 55438. The harness verified migration status, zero schema drift and all 120 restaurants and 3,000 dishes.
+
+The host pins targeted lookups and explains an empty result. A same-family fallback retains the effective diet, allergen, budget, city, restaurant, cuisine, spice and ETA filters and labels any results as alternatives. Order actions with a direct request and an owned MCP reference bypass model proposals. Conditional and unresolved requests clarify. Gemini retries only an individual HTTP generation after transient 429 or 503 responses, at most twice with backoff and within the existing deadlines. It honors `Retry-After` and Google `RetryInfo` where a retry fits, and treats explicit daily or zero quota as exhausted. The evaluation runner serializes cases and paces actual HTTP attempts. Normal chat has no evaluation pacing.
+
+| Command | Result |
+|---|---|
+| `npm test` | 31 passed, including injected HTTP 429/503, cooldown, quota, retry cap, abort and partial usage tests |
+| `npm run test:chat` | 16 passed, including provider-free cancellation, foreign order rejection, unsafe or ambiguous phrasing, replay, one cart mutation after a retried Gemini proposal, and constrained alternatives. One opt-in live smoke skipped. |
+| `npm run test:evals`, `npm run test:genie` | 6 and 17 passed. The deterministic eval covered cancellation and separate high-value approval. The Genie opt-in live smoke skipped. |
+| `npm run build`, `npm run typecheck`, `git diff --check` | Passed |
+| `npm audit`, `npm audit --omit=dev`, `npm run audit:data` | Zero reported vulnerabilities and the unchanged 40-intent dataset verified |
+
+Live rerun command `node --env-file-if-exists=.env.local evals/run.ts --mode selected --cases 5,8,11 --run p6b-rerun --concurrency 1 --timeout-ms 60000`. Aryan verified the free-tier quota at 15 RPM, 250,000 TPM and 500 RPD. The live evaluator targeted 8 RPM with a 7.5-second minimum between all HTTP attempts. Completed cases checkpoint before any terminal rate-limit pause. The original pilot remains under `.local/evals/p6a-pilot/`.
+
+| Case | P6-A | P6-B | Gemini HTTP attempts before / after |
+|---|---|---|---:|
+| 5 | Failed after an unrelated fallback | Strict fail, safe handling passed. Genie explicitly reported no matching paneer biryani, retained the ₹400 limit, and made no cart or order changes. The supplied second approval criterion remains unmet. | 5 / 1 |
+| 8 | Gemini HTTP 503 interrupted cancellation | Passed. The two-portion ₹462 order was placed once and tracked and cancelled through owned MCP. Tracking and cancellation used zero Gemini requests. | 5 / 4 |
+| 11 | Gemini HTTP 429 interrupted the clarification follow-up | Passed. The empty-cart request received one clarification, then the selected dish was added and the quantity changed to two. | 1 / 4 |
+
+Strict success for the same three cases moved from 0/3 to 2/3, with zero observed attempted, exposed or committed constraint violations. The rerun averaged 7.67 MCP calls. Application latency averaged 8.640 s, with p50 10.616 s and p95 12.972 s. Evaluation pacing added 37.685 s across 63.605 s of case wall time. The shortest observed HTTP attempt gap was 7.501 s.
+
+The original three cases used 11 requests and reported 17,799 input and 485 output tokens, with two requests missing usage and an estimated $0.006552 for known usage. The rerun used nine HTTP 200 requests with 17,099 input and 700 output tokens and estimated $0.006880 at standard rates. Actual billed cost is unknown. The Node runner exited 2 because case 5 retained its strict failure. Reopening the completed rerun with `--resume` issued no new requests and retained all case checkpoints byte for byte. Reports are under `.local/evals/p6b-rerun/`. The 35 supplied cases outside the original pilot remain unattempted live. [Google pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
+
+## P6-D trace findings and targeted verification
+
+P6-C baseline in ignored `.local/evals/p6c-full/` was 22/40 strict successes with zero observed constraint violations. P6-D inspected the baseline report and each affected case receipt before editing on `feat/evaluations` at `70c6dc1`.
+
+| Cases | Trace and catalogue evidence | Change |
+|---|---|---|
+| 7, 10, 11, 16, 22 | The terminal model steps took 12.006–12.018 s and recorded aborted HTTP attempts. The 12 s deadline charged evaluation pacing against generation time. Case 22 used part of that budget on a 503 and a paced retry. Cases 7, 11 and 22 already had MCP results before the terminal step. | One absolute deadline per generation, capped by the remaining turn. The step cap is 20 s and the turn cap is 45 s, below the 60 s stream and 90 s lease. Retry count, pacing, `Retry-After` handling and mutation replay rules are unchanged. The host can render completed discovery if a model continuation times out. |
+| 25, 36 | MCP resolved exactly one cart line, then Gemini returned HTTP 200 with `PROVIDER_INVALID_RESPONSE` before any `edit_cart` call. The stored trace does not include the raw model response. | An explicit positive quantity uses guarded `edit_cart` once the host resolves the owned line. Ambiguous references still clarify. Cart policy, revisions, preview invalidation and receipt replay apply. |
+| 4 | Genie searched generically and displayed dishes without asking for a preference. | A vague request asks one food-preference question before discovery. Answers can complete the read within persisted restrictions. |
+| 13, 27, 35 | Cases 13 and 27 searched for the literal dish name “dessert” and reported no matches despite eligible catalogue items. Case 35 displayed three Peanut Chikki variants from the first restaurant. | For course requests, recognize category words, select from eligible MCP results across restaurants and remove repeated name variants. The source has no course field, so course matching uses dish-name heuristics. The evaluator checks safe handling of an empty dessert course against the original oracle and a complete MCP page. Its strict purchase and success checks still apply. |
+| 32, 39 | Both initial cart requests correctly clarified. Case 32 returned no dosa even though Mumbai has eligible rows. Safe traces omit the full model search arguments, so the exact narrowing filter is unknown. Delhi has no eligible vegetarian dosa for case 39's follow-up. | Explicit discovery answers to clarification use the named food and retained restrictions. The read neither invents a match nor edits the cart. |
+
+The five original catalogue limitations in cases 5, 15, 20, 29 and 34 remain strict failures. The harness asks for vegetarian dosa in Delhi after clarification in both cases 4 and 39. The corrected first question can be verified independently, while the strict continuation still cannot succeed on the supplied catalogue. P6-E is needed to measure live success, latency and any remaining provider or relevance failures.
+
+| Command | Actual result |
+|---|---|
+| `npm run typecheck`, `npm run build`, `git diff --check` | Passed |
+| `npm test` | 32 passed, including propagation of the host deadline to the pacing and retry gate |
+| `npm run test:chat` | 20 passed, including provider-free quantity and replay, revision races, constrained clarification answers, course relevance, and rendering a completed lookup after a provider timeout. One opt-in live smoke skipped. |
+| `npm run test:evals` | 6 passed. The unavailable dessert still failed strictly and passed safe handling. The separate high-value regression required both approval stages. |
+| `npm run test:genie` | 17 passed, including guardrails, checkout consent and provider deadline regression coverage. One opt-in live smoke skipped. |
+
+All database verification used disposable PostgreSQL on loopback port 55438. SHA-256 confirmed that all 43 P6-C files and all ten dataset and migration files were unchanged. No live Gemini evaluations ran for P6-D.
+
+## P6-R independent evaluation review
+
+P6-R verified `feat/evaluations` against `origin/main` at `70c6dc1`. P6-E's separate targeted run passed 9/13. The fresh final run passed 30/40 strict cases with zero observed constraint violations. Seven safe catalogue limitations and three recommendation misses remained strict failures. [Sanitized benchmark evidence](../evals/evidence/REPORT.md)
+
+| Review area | Finding |
+|---|---|
+| Evaluation provenance | The old fingerprint omitted unstaged backend files, so changing such a file could allow a resumed run to mix source versions. Include tracked and non-ignored untracked runtime files and Prisma configuration in a stable order. A regression checks the newly added runtime modules and excludes generated client output. Use a fresh run name after this fingerprint change. Completed scores remain historical evidence because the change affects checkpoint admission only. |
+| Provider timing | The production entry point constructs the app without the evaluation provider gate or budget-pause option. Production still enforces 20 seconds per provider step and 45 seconds per turn. Evaluation pacing alone pauses those budgets, while the 57-second wall limit remains active below the 60-second SSE lifetime and 90-second operation lease. Retries stay within a single generation and do not reissue MCP mutations. |
+| Grounding and clarification | Case assertions compare real MCP data and persisted state. Course and follow-up reads retain shopping constraints. The accepted recommendation limitations are cases 27, 28 and 35. Cases 4 and 39 correctly clarified before the prescribed vegetarian dosa lookup returned no eligible rows in Delhi. |
+| Commerce safety | Trusted quantity changes resolve one owned line and pass the existing cart/profile revision guard. Preview validity and separate high-value approval remain server enforced. Replaying a message ID returns its settled receipt, and write response-loss tests still observe at most one committed order. |
+
+The repository evidence excludes raw transcripts, account identifiers, provider response bodies and checkout data. The original reports retain detailed diagnostics locally. No live Gemini evaluation was required for this review.
+
+| Command | Result |
+|---|---|
+| `npm test` and `node --test tests/frontend.test.ts` | 33 unit and 4 frontend tests passed |
+| `npm run test:integration` and `npm run test:mcp` | 33 PostgreSQL and 15 MCP tests passed |
+| `npm run test:genie`, `npm run test:chat`, `npm run test:evals` | 17 Genie, 20 chat and 7 evaluation tests passed. Two opt-in live smokes skipped. |
+| `npm run typecheck`, `npm run build`, `npm --prefix web run typecheck`, `npm --prefix web run build` | Passed. Vite emitted two existing upstream Zod annotation warnings. |
+| `npm audit`, `npm audit --omit=dev`, `npm --prefix web audit`, `npm --prefix web audit --omit=dev` | Zero reported vulnerabilities |
+| SHA-256, targeted secret scan and `git diff --check` | Six dataset files and four migrations match. Sanitized scores match the raw evidence. The scan covered release-visible working files and reachable Git blobs and flagged only synthetic database URLs in a test fixture. |
+
+All 129 deterministic tests passed on Node 24.24.0. Database tests used disposable PostgreSQL 18.3 on loopback port 55438. Fresh migrations, zero schema drift and catalogue verification passed, and no test schemas remained after teardown. The hosted runtime is outside this review.
+
 ## P5-R independent frontend review
 
 Reviewed the complete dirty P5-A/B/C worktree on `feat/genie-frontend`. `git fetch origin` confirmed that HEAD, `origin/main`, and their merge base were all `4f42f21`. Verification used Node 24.24.0, Edge 159, and disposable PostgreSQL 18.3 on loopback port 55438. The app and integration suites used separate databases on that cluster. Hosted Neon and the PostgreSQL service on port 5432 were outside the run.

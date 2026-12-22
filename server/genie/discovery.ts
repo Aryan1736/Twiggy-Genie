@@ -1,0 +1,39 @@
+import { normalized } from './language.ts';
+
+export const foodPreferenceQuestion = 'What dish or cuisine are you in the mood for?';
+
+export function lacksFoodPreference(text: string) {
+  // A budget or exclusion alone does not pick a dish. Positive taste, cuisine and dish words do.
+  const subject = normalized(text.split(/\s+(?:under|within|without|no|avoid)\b/i)[0]);
+  return /^(?:(?:please |can you |could you )?(?:find|show me|suggest|recommend|order|get me) )?(?:something|anything)(?: (?:nice|good|tasty|to eat))?$/.test(subject);
+}
+
+export function discoveryReply(text: string, askedForFood: boolean) {
+  const value = normalized(text);
+  if (/\bfrom\b|\bin\s+(?!\d+\s*(?:min|minute))/i.test(value)) return;
+  const lookup = /^(?:find|show me|look up|suggest|recommend) (?:some |an? )?(?:jain |vegetarian |veg )?(.+?)(?: options?)?$/.exec(value);
+  const phrase = (lookup?.[1] ?? (askedForFood ? value : '')).split(/\s+(?:under|within|without|no|avoid|from|in)\b/)[0]
+    .replace(/\s+please$/, '').replace(/\s+options?$/, '');
+  // Keep recognized subjective/category requests and ambiguous/cart replies on their respective paths.
+  if (!/^[\p{L}][\p{L}\p{N} ]{2,59}$/u.test(phrase) ||
+    /\b(?:yes|no|maybe|if|unless|else|order|cart|same|it|surprise|something|anything|other|another|different|spicy|cheap|quick|light|with|and|restaurants?|cuisine|food|desserts?|lunch|dinner|meal)\b/.test(phrase)) return;
+  return phrase;
+}
+
+export type FoodCategory = 'dessert' | 'meal';
+export function foodCategory(text: string): FoodCategory | undefined {
+  const subject = text.split(/\s+(?:without|no|avoid|allergic|from)\b/i)[0];
+  if (/\b(?:desserts?|sweets)\b/i.test(subject)) return 'dessert';
+  if (/\b(?:lunch|dinner|meals?)\b/i.test(subject)) return 'meal';
+}
+
+// The source catalogue has names but no course field. Classify on culinary terms, not dish IDs.
+const dessert = /\b(?:gulab jamun|rasmalai|chikki|brownie|custard|cake|ice cream|kulfi|kheer|halwa|jalebi|pudding|payasam|ladoo|barfi)\b/i;
+const snack = /\b(?:chaat|bhel|pani puri|dabeli|vada pav|samosa|kachori|pakora|aloo tikki)\b/i;
+export function matchesFoodCategory(category: FoodCategory, name: string) {
+  return category === 'dessert' ? dessert.test(name) : !dessert.test(name) && !snack.test(name);
+}
+
+export function categoryTerm(category: FoodCategory | undefined, term: string | undefined) {
+  return category && term && /^(?:desserts?|sweets?|lunch|dinner|meals?)$/.test(normalized(term)) ? undefined : term;
+}
