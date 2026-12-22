@@ -25,6 +25,7 @@ const { createApp } = await built<typeof import('../server/app.ts')>('app');
 const { readConfig } = await built<typeof import('../server/config.ts')>('config');
 const { ProviderFailure } = await built<typeof import('../server/genie/provider.ts')>('genie/provider');
 const { defaultGeminiModel } = await built<typeof import('../server/genie/gemini.ts')>('genie/gemini');
+const { createGeminiProvider } = await built<typeof import('../server/genie/gemini.ts')>('genie/gemini');
 const db = createDb(target.href);
 const appOrigin = 'https://twiggy.example';
 const live = process.env.GENIE_LIVE_SMOKE === '1';
@@ -94,8 +95,8 @@ after(async () => {
 const base = '/api/genie/conversations';
 const messages = (id: string) => `${base}/${id}/messages`;
 
-async function account(profile: Partial<ProfileInput> = {}) {
-  const response = await fetch(listener.url + '/api/auth/signup', {
+async function account(profile: Partial<ProfileInput> = {}, home = listener.url) {
+  const response = await fetch(home + '/api/auth/signup', {
     method: 'POST', headers: jsonHeaders, body: JSON.stringify({
       email: `${randomUUID()}@example.test`, password: 'synthetic-chat-password',
       profile: { city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 3000, address, ...profile }
@@ -105,7 +106,7 @@ async function account(profile: Partial<ProfileInput> = {}) {
   const cookie = response.headers.get('set-cookie')?.split(';')[0];
   assert(cookie);
   function send(path: string, body?: unknown, options?: { method?: string; agent?: string; signal?: AbortSignal; csrf?: boolean; origin?: string; bearer?: string }) {
-    return fetch((options?.agent ?? listener.url) + path, {
+    return fetch((options?.agent ?? home) + path, {
       method: options?.method ?? (body ? 'POST' : 'GET'), signal: options?.signal,
       headers: { Cookie: cookie!, ...(body ? jsonHeaders : {}), ...(options?.csrf === false ? { 'X-Twiggy-CSRF': '0' } : {}),
         ...(options?.origin ? { Origin: options.origin } : {}), ...(options?.bearer ? { Authorization: 'Bearer ' + options.bearer } : {}) },
@@ -197,6 +198,199 @@ async function prepare(a: Account, args = dosa) {
   const preview = bodyEvent(await submit(a, id, message('Checkout')), 'preview').preview;
   return { id, preview };
 }
+
+test('explicit order reads and cancellation use owned MCP without Gemini and replay only the receipt', async () => {
+  const noProvider = await startListener();
+  try {
+    const a = await account({}, noProvider.url);
+    const outsider = await account({}, noProvider.url);
+    const { id, preview } = await prepare(a);
+    const placed = bodyEvent(await submit(a, id, reply(preview)), 'order').order;
+    const tools: string[] = [];
+    intercept = async (tool, send) => { tools.push(tool); return send(); };
+    const send = async (body: ReturnType<typeof message>, user = a, conversation = id) =>
+      collect(await user.send(messages(conversation), body));
+    bodyEvent(await send(message('Cancel that order if it has not shipped.')), 'clarification');
+    assert.deepEqual(tools, []);
+    const other = await outsider.create();
+    bodyEvent(await send(message('Cancel my order.'), outsider, other), 'clarification');
+    assertError(await send(message(`Cancel order ${placed.id}.`), outsider, other), 'NOT_FOUND');
+    assert.equal(await db.orderEvent.count({ where: { order_id: placed.id, status: 'CANCELLED' } }), 0);
+    assert.equal(bodyEvent(await send(message('Where is my order?')), 'order').order.id, placed.id);
+    const cancel = message('Cancel that order.');
+    const receipt = await send(cancel);
+    assert.equal(bodyEvent(receipt, 'order').order.status, 'CANCELLED');
+    assert.deepEqual(await send(cancel), receipt);
+    assert.deepEqual(tools, ['cancel_order', 'track_order', 'cancel_order']);
+    assert.equal(await db.orderEvent.count({ where: { order_id: placed.id, status: 'CANCELLED' } }), 1);
+    assert(!receipt.some(frame => frame.event.type === 'usage'));
+  } finally { await noProvider.close(); }
+});
+
+test('Gemini HTTP retries one proposal without repeating the authorized cart mutation', async () => {
+  let attempts = 0;
+  const advanced = createGeminiProvider('synthetic-key', undefined, async () => {
+    if (++attempts === 1) return Response.json({ error: { message: 'Temporarily unavailable' } }, { status: 503 });
+    return Response.json({ candidates: [{ content: { role: 'model', parts: [{ functionCall: {
+      name: 'propose_cart_action', args: { action_json: JSON.stringify({ type: 'add', args: dosa }) }
+    } }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 31, candidatesTokenCount: 14, totalTokenCount: 45 } });
+  });
+  const retryListener = await startListener(advanced);
+  let writes = 0;
+  intercept = async (tool, send) => { if (tool === 'add_to_cart') writes++; return send(); };
+  try {
+    const a = await account({}, retryListener.url);
+    const id = await a.create();
+    const add = message(`Add 1 ${dosa.dish_id} to my cart.`);
+    const submitAdd = async () => collect(await a.send(messages(id), add, { agent: retryListener.url }));
+    const result = await submitAdd();
+    assert.equal(bodyEvent(result, 'usage').requests, 2);
+    assert.equal(bodyEvent(result, 'cart').cart.items[0].quantity, 1);
+    assert.deepEqual(await submitAdd(), result);
+    assert.equal(writes, 1);
+    assert.equal(attempts, 2);
+    assert.equal((await cart(a)).total, 272);
+  } finally { await retryListener.close(); }
+});
+
+test('explicit unavailable dishes retain search constraints and only show labeled related MCP matches', async () => {
+  let providerSteps = 0;
+  const hostile = await startListener({ async step() {
+    providerSteps++;
+    return { output: { type: 'tool', name: 'search_restaurants', args: { diet: 'nonveg', budget: 9000 } } };
+  } });
+  try {
+    const a = await account({ budget: 300 }, hostile.url);
+    const id = await a.create();
+    const ask = async (text: string) => collect(await a.send(messages(id), message(text), { agent: hostile.url }));
+    const none = await ask('Order two saffron moon dumplings.');
+    assert.match(bodyEvent(none, 'assistant').text, /No eligible dishes matched .*saffron moon dumplings/i);
+    assert.equal(bodyEvent(none, 'suggestions').dishes.length, 0);
+    assert.equal(providerSteps, 1);
+    const alternatives = await ask('I want sapphire dosa without dairy under 280 within 30 minutes.');
+    assert.match(bodyEvent(alternatives, 'assistant').text, /No eligible dishes matched .*sapphire dosa.*Related alternatives/is);
+    const suggested = bodyEvent(alternatives, 'suggestions').dishes;
+    assert(suggested.length > 0);
+    for (const row of suggested) {
+      const dish = await db.dish.findUniqueOrThrow({ where: { id: row.id } });
+      assert.match(dish.name, /dosa/i);
+      assert.equal(dish.veg_type, 'veg');
+      assert(!dish.allergens.some(allergen => ['dairy', 'peanut'].includes(allergen)));
+      assert(row.price <= 280 && row.eta_minutes <= 30);
+    }
+    assert.equal(providerSteps, 2);
+    assert.equal((await cart(a)).total, 0);
+    assert.equal(await orderCount(a), 0);
+  } finally { await hostile.close(); }
+});
+
+test('trusted quantity changes clarify ambiguity, check revisions and return one replayable receipt without Gemini', async () => {
+  const local = await startListener();
+  try {
+    const a = await account({ budget: 600 }, local.url);
+    const { id, preview } = await prepare(a);
+    const edit = message('Make it two.');
+    let writes = 0;
+    intercept = async (tool, send) => { if (tool === 'edit_cart') writes++; return send(); };
+    const edited = await submit(a, id, edit);
+    assert.equal(bodyEvent(edited, 'cart').cart.total, 544);
+    assert(!edited.some(frame => frame.event.type === 'usage'));
+    assert.deepEqual(await submit(a, id, edit), edited);
+    assert.equal(writes, 1);
+    assertError(await submit(a, id, reply(preview)), 'APPROVAL_MISMATCH');
+    assertError(await submit(a, id, message('Make it three.')), 'BUDGET_EXCEEDED');
+    assert.equal(await orderCount(a), 0);
+    intercept = async (tool, send) => {
+      if (tool === 'get_menu') assert.equal((await a.send(`/api/cart/items/${dosa.dish_id}`, { quantity: 1 }, { method: 'PATCH' })).status, 200);
+      return send();
+    };
+    assertError(await submit(a, id, message('Make it one.')), 'CART_CHANGED');
+    assert.equal((await cart(a)).items[0].quantity, 1);
+    const b = await account({ budget: 3000 }, local.url);
+    const other = await b.create();
+    intercept = undefined;
+    for (const dish_id of [dosa.dish_id, 'D2106']) {
+      bodyEvent(await submit(b, other, message('Add this dish', { type: 'add', args: { ...dosa, dish_id } })), 'cart');
+    }
+    const unresolved = await submit(b, other, message('Make it two.'));
+    bodyEvent(unresolved, 'clarification');
+    assert(!unresolved.some(frame => frame.event.type === 'tool' && frame.event.name === 'edit_cart'));
+    assert.equal((await cart(a)).items[0].quantity, 1);
+  } finally { await local.close(); }
+});
+
+test('ask once for a food preference, then merge the answer without losing constraints or editing the cart', async () => {
+  const local = await startListener();
+  try {
+    const a = await account({ city: 'Mumbai', allergens: ['peanut'] }, local.url);
+    const id = await a.create();
+    const ask = await submit(a, id, message('Find something good under 300 without dairy.'));
+    assert.equal(ask.filter(frame => frame.event.type === 'clarification').length, 1);
+    assert(!ask.some(frame => frame.event.type === 'tool' || frame.event.type === 'usage'));
+    const answer = await submit(a, id, message('Show me vegetarian dosa options under 500.'));
+    const options = bodyEvent(answer, 'suggestions').dishes;
+    assert(options.length > 0);
+    for (const option of options) {
+      const dish = await db.dish.findUniqueOrThrow({ where: { id: option.id } });
+      assert.match(dish.name, /dosa/i);
+      assert.equal(dish.veg_type, 'veg');
+      assert(!dish.allergens.some(allergen => ['peanut', 'dairy'].includes(allergen)));
+      assert(option.price <= 300);
+    }
+    assert.equal((await cart(a)).total, 0);
+    assert.equal(await orderCount(a), 0);
+    const other = await a.create();
+    bodyEvent(await submit(a, other, message('Make it two.')), 'clarification');
+    bodyEvent(await submit(a, other, message('Find vegetarian dosa options.')), 'suggestions');
+    assert.equal((await cart(a)).items.length, 0);
+  } finally { await local.close(); }
+});
+
+test('course discovery interprets literal category proposals and selects eligible food across restaurants', async () => {
+  const local = await startListener({ async step(input) {
+    const dish_name = input.messages.at(-1)?.text.includes('dessert') ? 'dessert' : undefined;
+    return { output: { type: 'tool', name: 'search_restaurants', args: { dish_name, limit: 1 } } };
+  } });
+  try {
+    for (const config of [{ city: 'Bengaluru' as const, text: 'Find a dessert under 150.', allergens: ['tree_nut'], ceiling: 150 },
+      { city: 'Pune' as const, text: 'A vegetarian dinner without dairy under 350.', allergens: ['dairy'], ceiling: 350 }]) {
+      const a = await account({ city: config.city, allergens: config.allergens }, local.url);
+      const id = await a.create();
+      const frames = await submit(a, id, message(config.text));
+      const choices = bodyEvent(frames, 'suggestions').dishes;
+      assert(choices.length > 0);
+      assert.equal(frames.filter(frame => frame.event.type === 'usage').length, 1);
+      const sweet = /gulab jamun|rasmalai|chikki|brownie|custard/i;
+      for (const option of choices) {
+        const dish = await db.dish.findUniqueOrThrow({ where: { id: option.id } });
+        assert.equal(sweet.test(dish.name), config.ceiling === 150);
+        assert.equal(dish.veg_type, 'veg');
+        assert(!dish.allergens.some(allergen => config.allergens.includes(allergen)));
+        assert(option.price <= config.ceiling);
+      }
+    }
+  } finally { await local.close(); }
+});
+
+test('a failed model continuation still renders an authoritative completed lookup', async () => {
+  const deadlines: number[] = [];
+  const local = await startListener({ async step(input) {
+    assert(input.deadline);
+    deadlines.push(input.deadline - performance.now());
+    if (input.observations.length) throw new ProviderFailure('PROVIDER_TIMEOUT');
+    return { output: { type: 'tool', name: 'search_restaurants', args: { dish_name: 'Mysore Masala Dosa' } } };
+  } });
+  try {
+    const a = await account({}, local.url);
+    const id = await a.create();
+    const result = await submit(a, id, message('Show me dosa ideas.'));
+    assert(bodyEvent(result, 'suggestions').dishes.length > 0);
+    assert(!result.some(frame => frame.event.type === 'error'));
+    assert.equal(deadlines.length, 2);
+    assert(deadlines.every(ms => ms > 12_000 && ms <= 20_000));
+    assert.equal(await orderCount(a), 0);
+  } finally { await local.close(); }
+});
 
 async function recover(a: Account, id: string, msg: string) {
   for (let attempt = 0; attempt < 30; attempt++) {

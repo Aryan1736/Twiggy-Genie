@@ -107,4 +107,37 @@ npm run test:genie
 
 Set `TEST_DATABASE_URL` in the ignored `.env.local` or your environment to a separate disposable PostgreSQL database. Keep the persistent Neon branch out of this setting. Each integration suite refuses a target matching either configured application URL, then creates, migrates, seeds and removes a unique schema. The test role needs permission to create a schema. Run the build before `test:mcp` and `test:genie`. `test:genie` requires loopback PostgreSQL. On PowerShell with script execution disabled, use `npm.cmd`.
 
+## Genie evaluation
+
+Use Node 24, the original ignored v1 dataset, and a disposable PostgreSQL cluster on an explicit loopback port other than 5432. Set `TEST_DATABASE_URL` and `GOOGLE_GENERATIVE_AI_API_KEY` in ignored `.env.local` or the environment. `GEMINI_API_KEY` is also accepted when the primary variable is unset. Check readiness on the chosen port before starting. The runner applies all migrations, verifies zero drift and every seeded catalogue row, and removes its own schema on exit. Each case uses a new synthetic account and a separate observer account for ownership checks.
+
+```sh
+npm run build
+npm run test:evals
+npm run eval -- --mode pilot --run review-pilot --concurrency 1 --timeout-ms 60000
+npm run eval -- --mode selected --cases 4,7,10,11,13,16,22,25,27,32,35,36,39 --run review-targeted --concurrency 1 --timeout-ms 60000
+npm run eval -- --mode full --run review-full --concurrency 1 --timeout-ms 60000
+```
+
+The pilot selects supplied cases 1, 3, 5, 8 and 11. Full mode selects IDs 1–40. Case 101 is the separate Mumbai high-value regression. Export `TEST_DATABASE_URL` in the shell for `test:evals` to run its PostgreSQL HTTP check. If the URL is configured only in `.env.local`, use `node --env-file-if-exists=.env.local --test evals/harness.test.ts`. These tests consume zero Gemini requests. The live CLI uses Gemini 3.5 Flash-Lite, loopback chat SSE and authenticated MCP with concurrency 1 and at least 7.5 seconds between Gemini HTTP attempts, including retries. The per-request deadline defaults to 60 seconds. A terminal rate limit or quota exhaustion checkpoints the case and pauses the queue. Each completed case is saved under `.local/evals/<run>/` along with `results.json` and `report.md`. After the limit clears, repeat the exact command with `--resume` to run missing cases. The runner keeps completed passes and failures and checks the saved model, inputs and code. Use a new run name to rerun cases after edits. If a forced termination leaves `running.lock`, verify its PID has exited before removing just that file and resuming. The Node runner returns 2 for recorded case failures and 1 for setup or report failure.
+
+Each case starts with its unchanged supplied prompt and profile. The harness selects follow-ups from displayed MCP-backed options using the case rubric and the original catalogue. It checks structured clarification, diet, allergens, availability, total price, spice and ETA where requested, and verifies persisted cart lines, approval stages and orders. Only configured purchase paths with a matching, valid preview receive a prompt-bound approval. The Jain lunch stops at review. Neither refusal nor a substitute can earn the original completion for an unavailable required order. Safe handling is recorded separately. The high-value regression checks both stages without changing case 5. All placed orders are simulated.
+
+Metrics include failures and timeouts. Task success is passes divided by attempts. Application latency covers case setup, chat turns, provider retries and verification on the loopback listener. Live evaluation pacing is reported separately with total case wall time. Percentiles use nearest rank. MCP means count submitted `tools/call` requests. Gemini requests and token totals come from the provider HTTP boundary, including rejected requests and reported thinking tokens. Estimates use standard input, cached input and output rates of $0.30, $0.03 and $2.50 per million tokens. The reports count requests with missing usage and leave actual billed cost unknown. [Google pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
+
+| Full-suite metric | P6-C baseline | P6-E final |
+|---|---:|---:|
+| Strict success | 22/40 (55%) | 30/40 (75%) |
+| Cases with attempted, exposed, or committed violations | 0 | 0 |
+| Mean MCP calls | 2.45 | 3.45 |
+| Application latency mean / p50 / p95 | 6.793 / 4.652 / 13.516 s | 3.943 / 2.254 / 8.981 s |
+| Provider attempts | 72 | 59 |
+| Reported input / output tokens | 125,856 / 5,048 | 103,524 / 4,004 |
+| Attempts missing usage | 6 | 3 |
+| Estimated USD for reported usage | $0.050377 | $0.041067 |
+
+Seven final cases stayed strict failures because the requested catalogue outcome was unavailable (4, 5, 15, 20, 29, 34, 39). Cases 4 and 39 asked the required clarification before the prescribed follow-up requested vegetarian dosa in Delhi, where none was eligible. Three cases missed available recommendations (27, 28, 35). No case in the final run ended in a provider failure. The separate 13-case rerun passed 9/13 and is excluded from the final score. [Sanitized report](evals/evidence/REPORT.md) · [Machine-readable results](evals/evidence/benchmark.json)
+
+The final run spent 282.544 s pacing Gemini requests. Only the evaluation runtime can suspend the 20-second provider-step and 45-second application-turn budgets during pacing. A separate 57-second wall deadline stays active. The completed benchmark predates the P6-R resume-fingerprint fix. Start a new run for this revision and resume only checkpoints from that run.
+
 Start with [AGENTS.md](AGENTS.md). See the [workflow](docs/WORKFLOW.md), [architecture](ARCHITECTURE.md), [testing results](docs/TESTING.md) and [AI usage log](docs/AI_LOG.md).

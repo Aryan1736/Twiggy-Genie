@@ -11,6 +11,7 @@ type Cart = McpOutput<'view_cart'>;
 type Dish = Cart['items'][number]['dish'];
 type Policy = ReturnType<typeof shoppingPolicy>;
 type History = { receipt: GenieEvent[] | null }[];
+export const cartItemQuestion = 'Which cart item do you mean? Send its name or dish ID.';
 
 export function ownedOrderReference(reference: string, history: History, latest = false) {
   if (reference) return orderId.safeParse(reference).data;
@@ -40,12 +41,8 @@ function lastSuggestions(history: History) {
   return previous?.receipt?.find(entry => entry.type === 'suggestions')?.dishes ?? [];
 }
 
-export async function resolveAction(intent: MutationIntent, history: History, call: Call, policy: Policy):
-  Promise<{ action: ProposedAction; cart?: Cart } | { question: string }> {
-  if (intent.kind === 'cancel') {
-    const order_id = ownedOrderReference(intent.order, history, intent.latest);
-    return order_id ? { action: { type: 'cancel', args: { order_id } } } : { question: 'Which order should I cancel? Send its order ID.' };
-  }
+export async function resolveAction(intent: Exclude<MutationIntent, { kind: 'cancel' }>, history: History, call: Call, policy: Policy):
+  Promise<{ action: Exclude<ProposedAction, { type: 'cancel' }>; cart?: Cart } | { question: string }> {
   const cart = await call('view_cart', {});
   if (intent.kind === 'clear') return { cart, action: { type: 'edit', args: { action: 'clear' } } };
   if (intent.kind === 'add') {
@@ -70,7 +67,7 @@ export async function resolveAction(intent: MutationIntent, history: History, ca
   const name = intent.name;
   const exact = name === undefined ? cart.items : cart.items.filter(line => matches(name, line.dish));
   const lines = exact.length || name === undefined ? exact : cart.items.filter(line => nameContains(name, line.dish.name));
-  if (lines.length !== 1 || !cart.restaurant_id) return { question: 'Which cart item do you mean? Send its name or dish ID.' };
+  if (lines.length !== 1 || !cart.restaurant_id) return { question: cartItemQuestion };
   const line = lines[0];
   if (intent.kind === 'set') {
     return { cart, action: { type: 'edit', args: { action: 'set_quantity', dish_id: line.dish.id, quantity: intent.count } } };

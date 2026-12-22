@@ -11,9 +11,11 @@ import { createAuth } from '../auth.ts';
 import type { Config } from '../config.ts';
 import { unauthenticated } from '../errors.ts';
 import { Prisma, type GenieConversation, type PrismaClient } from '../generated/prisma/client.ts';
-import { ownedOrderReference, resolveAction, type Call } from './actions.ts';
+import { cartItemQuestion, ownedOrderReference, resolveAction, type Call } from './actions.ts';
+import { categoryTerm, discoveryReply, foodCategory, foodPreferenceQuestion, lacksFoodPreference, matchesFoodCategory, type FoodCategory } from './discovery.ts';
 import { createGeminiProvider, providerTimeoutMs } from './gemini.ts';
-import { mutationIntent, shoppingFromText, trackReference, unsupportedAllergy, wantsPreview } from './language.ts';
+import { executionBudget, pauseForPacing, type ExecutionBudget } from './execution-budget.ts';
+import { mutationIntent, normalized, orderRequest, requestedDish, shoppingFromText, unsupportedAllergy, wantsPreview } from './language.ts';
 import { createGenieMcp, type AccountPrincipal } from './mcp.ts';
 import {
   allowedTools, isReadTool, providerMessages, providerResult, providerStep, safeCart, safeCode, ProviderFailure,
@@ -25,6 +27,8 @@ import { createGenieState, invalidated, problem, type HistoryPage, type ListPage
 import { traceInput, traceResult } from './trace.ts';
 
 type TurnObserver = { started(): void; progress(index: number, event: GenieEvent): void };
+const turnTimeoutMs = 45_000;
+const evaluationWallTimeoutMs = 57_000;
 
 class ToolRejection extends Error {
   readonly code: string;
@@ -40,6 +44,7 @@ class ToolRejection extends Error {
 
 export function createGenie(db: PrismaClient, config: Config, options: {
   provider?: GenieProvider; clock?: () => Date; transportFetch?: typeof fetch;
+  evaluationPacing?: true;
 } = {}) {
   const auth = createAuth(db, config);
   const clock = options.clock ?? (() => new Date());
@@ -63,7 +68,9 @@ export function createGenie(db: PrismaClient, config: Config, options: {
     const claim = await state.claim(principal.id, id, input, redact(input.text, privateValues), Boolean(observer));
     if (claim.events) return claim.events;
     const row = claim.conversation;
-    const signal = AbortSignal.any([AbortSignal.timeout(35_000), ...(cancellation ? [cancellation] : [])]);
+    const turn = executionBudget(turnTimeoutMs);
+    const wall = options.evaluationPacing ? [AbortSignal.timeout(evaluationWallTimeoutMs)] : [];
+    const signal = AbortSignal.any([turn.signal, ...wall, ...(cancellation ? [cancellation] : [])]);
     const events: Receipt = [];
     function publish(event: GenieEvent) {
       events.push(event);
@@ -73,7 +80,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
     const { call, close } = toolSession(principal, signal, publish);
     try {
       observer?.started();
-      await run(principal, row, input, signal, call, events, changes, privateValues, publish);
+      await run(principal, row, input, signal, turn, call, events, changes, privateValues, publish);
     } catch (error) {
       if (row.phase === 'PLACING_FIRST') {
         Object.assign(changes, invalidated);
@@ -106,6 +113,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
           : problem(signal.aborted ? 'TURN_CANCELLED' : 'SERVICE_UNAVAILABLE', 'The turn could not finish.'));
       }
     } finally {
+      turn.close();
       await close();
     }
     return state.finish(principal.id, id, input.message_id, row.active_until!, events, changes);
@@ -146,32 +154,50 @@ export function createGenie(db: PrismaClient, config: Config, options: {
     };
   }
 
-  async function run(principal: AccountPrincipal, row: GenieConversation, input: Message, signal: AbortSignal,
+  async function run(principal: AccountPrincipal, row: GenieConversation, input: Message, signal: AbortSignal, turn: ExecutionBudget,
     call: Call, events: Receipt, changes: Prisma.GenieConversationUpdateInput, privateValues: readonly (string | null | undefined)[],
     publish: (event: GenieEvent) => void) {
     const action = input.action ?? (input.reply_to ? { type: 'consent' as const, ...input.reply_to }
       : wantsPreview(input.text) ? { type: 'preview' as const } : undefined);
+    const clarify = (text: string) => {
+      changes.clarification = text;
+      events.push({ type: 'clarification', text });
+    };
+    const request = !action && orderRequest(input.text);
+    if (request) {
+      if ('question' in request) { clarify(request.question); return; }
+      const history = await state.history(principal.id, row.id);
+      const order_id = ownedOrderReference(request.reference, history.turns, request.latest);
+      if (!order_id) clarify(`Which order should I ${request.tool === 'track_order' ? 'track' : 'cancel'}? Send its order ID.`);
+      else events.push({ type: 'order', order: await call(request.tool, { order_id }) });
+      return;
+    }
     const { city, diet, allergens, budget } = principal.profile;
     const saved = { city, diet, allergens, budget: budget ?? undefined };
     const priorShopping = shoppingConstraints.parse(row.constraints);
-    if (!action && provider && unsupportedAllergy(input.text)) {
+    if (!action && unsupportedAllergy(input.text)) {
       const text = 'The catalogue cannot verify that allergy. Update the shopping restrictions before requesting recommendations or checkout.';
       await state.beforeChange(principal.id, row, { ...priorShopping, unverified_allergy: true });
       changes.clarification = text;
       events.push({ type: 'clarification', text });
       return;
     }
-    const intent = !action && provider ? mutationIntent(input.text) : undefined;
-    const track = !action && provider ? trackReference(input.text) : undefined;
+    const intent = !action ? mutationIntent(input.text) : undefined;
     const remediation = action?.type === 'edit' && (action.args.action === 'clear' ||
       (action.args.action === 'set_quantity' && action.args.quantity === 0)) ||
       intent?.kind === 'clear' || (intent?.kind === 'set' && intent.count === 0);
-    if (priorShopping.unverified_allergy && !remediation && !track && intent?.kind !== 'cancel' &&
+    if (priorShopping.unverified_allergy && !remediation &&
       action?.type !== 'cancel' && action?.type !== 'constraints') {
       events.push(problem('ALLERGEN_UNKNOWN', 'The catalogue cannot verify the recorded allergy. Update the shopping restrictions to continue.'));
       return;
     }
-    const shopping = !action && provider ? shoppingFromText(input.text, priorShopping) : priorShopping;
+    const shopping = !action ? shoppingFromText(input.text, priorShopping) : priorShopping;
+    const answering = row.clarification === foodPreferenceQuestion || row.clarification === cartItemQuestion;
+    if (!action && answering) {
+      for (const key of ['discovery_budget', 'max_dish_price', 'max_eta_minutes'] as const) {
+        if (priorShopping[key] !== undefined && shopping[key] !== undefined) shopping[key] = Math.min(priorShopping[key], shopping[key]);
+      }
+    }
     const updatedConstraints = !isDeepStrictEqual(priorShopping, shopping);
     if (updatedConstraints) await state.beforeChange(principal.id, row, shopping);
     const policy = shoppingPolicy(saved, shopping);
@@ -235,26 +261,42 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       return;
     }
     const checkout_pending = !updatedConstraints && (row.phase === 'AWAITING_FIRST' || row.phase === 'AWAITING_SECOND');
-    const clarify = (text: string) => {
-      changes.clarification = text;
-      events.push({ type: 'clarification', text });
-    };
-    if (!provider) {
-      if (checkout_pending) clarify('Use the current checkout prompt to confirm or reject, or request an explicit cart edit.');
-      else events.push(problem('PROVIDER_NOT_CONFIGURED', 'The chat assistant is unavailable. Cart and checkout controls are still available.'));
-      return;
-    }
-    const history = await state.history(principal.id, row.id);
     if (checkout_pending && !intent) {
       clarify('Use the current checkout prompt to confirm or reject, or request an explicit cart edit.');
       return;
     }
-    if (track) {
-      const order_id = ownedOrderReference(track[1] ?? '', history.turns, /\blast\b/i.test(input.text));
-      if (!order_id) clarify('Which order should I track? Send its order ID.');
-      else events.push({ type: 'order', order: await call('track_order', { order_id }) });
+    async function applyCart(action: Exclude<ProposedAction, { type: 'cancel' }>, snapshot?: McpOutput<'view_cart'>) {
+      await state.beforeChange(principal.id, row);
+      const cart = await editCart(action, call, policy, principal.profile.revision, snapshot);
+      changes.cart = safeCart(cart);
+      changes.clarification = null;
+      events.push({ type: 'cart', cart });
+    }
+    if (intent?.kind === 'set' && intent.count > 0) {
+      if (/\b(?:if|unless|when)\b/i.test(input.text)) { clarify(cartItemQuestion); return; }
+      const resolved = await resolveAction(intent, [], call, policy);
+      if ('question' in resolved) clarify(resolved.question);
+      else await applyCart(resolved.action, resolved.cart);
       return;
     }
+    if (!intent && lacksFoodPreference(input.text)) {
+      clarify(foodPreferenceQuestion);
+      return;
+    }
+    const reply = !intent && answering && discoveryReply(redact(input.text, privateValues), row.clarification === foodPreferenceQuestion);
+    if (reply) {
+      const data = await call('search_restaurants', { ...policy.discover({ dish_name: reply }), page: 1, limit: 20 });
+      const result = data.total || row.clarification !== foodPreferenceQuestion || shopping.dish
+        ? data : await call('search_restaurants', { ...policy.discover({ cuisine: reply }), page: 1, limit: 20 });
+      groundDiscovery({ data: result }, events, shopping.dish ?? reply, privateValues);
+      changes.clarification = null;
+      return;
+    }
+    if (!provider) {
+      events.push(problem('PROVIDER_NOT_CONFIGURED', 'The chat assistant is unavailable. Cart and checkout controls are still available.'));
+      return;
+    }
+    const history = await state.history(principal.id, row.id);
     if (updatedConstraints && shopping.shopping_budget !== priorShopping.shopping_budget && !intent) {
       events.push({ type: 'assistant', text: `Shopping budget set to ₹${shopping.shopping_budget}.` });
       return;
@@ -266,43 +308,73 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       dish: shopping.dish && redact(shopping.dish, privateValues) };
     const context = { messages, tools: allowedTools, saved, shopping: safeShopping, checkout_pending,
       clarification: row.clarification && redact(row.clarification, privateValues) };
-    if (intent) {
+    const invoke = (request: ProviderInput) => invokeProvider(stepProvider, request, publish, turn, provider.reportsRequests, options.evaluationPacing);
+    if (intent && intent.kind !== 'cancel') {
       const resolved = await resolveAction(intent, history.turns, call, policy);
       if ('question' in resolved) {
         clarify(resolved.question);
         return;
       }
       const action_candidate = resolved.action;
-      const output = await invokeProvider(stepProvider, { ...context, action_candidate, observations, signal }, publish);
+      const output = await invoke({ ...context, action_candidate, observations, signal });
       if (output.type !== 'action' || !isDeepStrictEqual(output.proposal, action_candidate)) {
         events.push(problem('ACTION_REQUIRES_USER', 'The proposed action did not match your request. Restate the exact change.'));
         return;
       }
-      if (action_candidate.type === 'cancel') {
-        events.push({ type: 'order', order: await call('cancel_order', action_candidate.args) });
-      } else {
-        await state.beforeChange(principal.id, row);
-        const cart = await editCart(action_candidate, call, policy, principal.profile.revision, resolved.cart);
-        changes.cart = safeCart(cart);
-        changes.clarification = null;
-        events.push({ type: 'cart', cart });
-      }
+      await applyCart(action_candidate, resolved.cart);
       return;
     }
 
     const seen = new Set<string>();
+    const requested = requestedDish(redact(input.text, privateValues));
+    const category = !requested ? foodCategory(input.text) : undefined;
+    let target: string | undefined;
+    let discoveryArgs: Parameters<typeof policy.discover>[0] | undefined;
+    let grounded: DiscoveryResult | undefined;
+    function discovery<T extends Parameters<typeof policy.discover>[0]>(args: T) {
+      if (!discoveryArgs) {
+        const named = args.dish_name && normalized(args.dish_name);
+        const literal = requested && normalized(requested.name);
+        const dish = literal && named && (literal === named || literal === named + 's' || literal === named + 'es')
+          ? args.dish_name : requested?.name;
+        const exact = policy.discover(dish ? { ...args, dish_name: dish, query: undefined }
+          : { ...args, dish_name: categoryTerm(category, args.dish_name), query: categoryTerm(category, args.query) });
+        if (requested?.quantity && policy.rules.ceiling !== undefined) {
+          exact.budget = Math.min(exact.budget ?? Infinity, Math.floor(policy.rules.ceiling / requested.quantity));
+        }
+        const { dish_name, restaurant_name, cuisine, query } = exact;
+        target = dish_name ?? restaurant_name ?? cuisine ?? query;
+        if (target) discoveryArgs = exact;
+        return exact;
+      }
+      return discoveryArgs;
+    }
+    function show(alternatives = false) {
+      if (!grounded) return false;
+      groundDiscovery(grounded, events, target ?? category, privateValues, alternatives, category);
+      if (grounded.data) changes.clarification = null;
+      return true;
+    }
     for (let step = 0; step <= 4; step++) {
       signal.throwIfAborted();
-      const output = await invokeProvider(stepProvider, { ...context, observations: [...observations], signal }, publish);
+      let output;
+      try {
+        output = await invoke({ ...context, observations: [...observations], signal });
+      } catch (error) {
+        // Rendering an existing successful read requires no new model output or tool call.
+        if (error instanceof ProviderFailure && ['PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE'].includes(error.code) &&
+          grounded?.data && discoveryDishes(grounded.data).length && show()) return;
+        throw error;
+      }
       if (output.type === 'answer' || output.type === 'clarify') {
-        if (groundDiscovery(observations, events)) return;
+        if (show()) return;
         const order = events.findLast(event => event.type === 'order');
         const cart = events.findLast(event => event.type === 'cart');
         const unavailableOrder = observations.some(observation => observation.name === 'track_order' && observation.error);
         if (order) events.push({ type: 'assistant', text: `Current order status: ${order.order.status.replaceAll('_', ' ').toLowerCase()}.` });
         else if (cart) events.push({ type: 'assistant', text: `The current cart totals ₹${cart.cart.total}.` });
         else if (unavailableOrder) events.push({ type: 'assistant', text: 'That order is unavailable for this account.' });
-        else clarify('What dish, cuisine, or restaurant would you like me to look up?');
+        else clarify(foodPreferenceQuestion);
         return;
       }
       if (step === 4) break;
@@ -315,7 +387,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
         const parsed = mcpTools[name].input.parse(output.args);
         const key = JSON.stringify([name, parsed]);
         if (seen.has(key)) {
-          groundDiscovery(observations, events);
+          show();
           events.push(problem('TOOL_LOOP', 'A repeated lookup was stopped.'));
           return;
         }
@@ -323,13 +395,14 @@ export function createGenie(db: PrismaClient, config: Config, options: {
         let data;
         switch (name) {
           case 'search_restaurants': {
-            const args = mcpTools[name].input.parse(output.args);
-            data = await call(name, { ...policy.discover(args), page: args.page, limit: args.limit });
+            const { page, limit, ...args } = mcpTools[name].input.parse(output.args);
+            const effective = discovery(args);
+            data = await call(name, { ...effective, page: category ? 1 : page, limit: category ? 20 : limit });
             break;
           }
           case 'get_menu': {
             const { restaurant_id, ...args } = mcpTools[name].input.parse(output.args);
-            data = await call(name, { restaurant_id, ...policy.discover(args) });
+            data = await call(name, { ...discovery(args), restaurant_id });
             break;
           }
           case 'view_cart': {
@@ -344,14 +417,35 @@ export function createGenie(db: PrismaClient, config: Config, options: {
             break;
           }
         }
+        if ('restaurants' in data || 'dishes' in data) {
+          grounded = { data };
+          if (category) { show(); return; }
+        }
         observations.push({ name, data: providerResult(name, data) });
+        if (target && discoveryArgs && 'restaurants' in data && data.total === 0) {
+          // A named dish may have a variant in the same category. Keep every other effective filter,
+          // and present variants only after explicitly establishing that the requested dish is unavailable.
+          const family = requested && discoveryArgs.dish_name && !discoveryArgs.query
+            ? /^.+\s+([\p{L}]{4,})$/u.exec(normalized(discoveryArgs.dish_name))?.[1] : undefined;
+          const related = family && !/^(?:special|style|combo|regular|large|house|dish|with|option|classic)$/.test(family)
+            ? await call('search_restaurants', { ...discoveryArgs, dish_name: family, page: 1, limit: 4 }).catch(error => {
+              if (!(error instanceof ToolRejection)) throw error;
+              return undefined;
+            }) : undefined;
+          if (related?.total) grounded = { data: related };
+          show(!!related?.total);
+          return;
+        }
       } catch (error) {
-        if (error instanceof ToolRejection) observations.push({ name, error: error.code });
+        if (error instanceof ToolRejection) {
+          observations.push({ name, error: error.code });
+          if (name === 'search_restaurants' || name === 'get_menu') grounded = { error: error.code };
+        }
         else if (error instanceof z.ZodError) observations.push({ name, error: 'INVALID_INPUT' });
         else throw error;
       }
     }
-    groundDiscovery(observations, events);
+    show();
     events.push(problem('TOOL_LIMIT', 'The tool limit for this turn was reached.'));
   }
 
@@ -395,23 +489,28 @@ async function editCart(action: Exclude<ProposedAction, { type: 'cancel' }>, cal
     : call('edit_cart', action.args, guard);
 }
 
-async function invokeProvider(step: GenieProvider['step'], input: ProviderInput, publish: (event: GenieEvent) => void) {
+async function invokeProvider(step: GenieProvider['step'], input: ProviderInput, publish: (event: GenieEvent) => void,
+  turn: ExecutionBudget, reportsRequests?: true, evaluationPacing?: true) {
   const started = performance.now();
-  const deadline = AbortSignal.timeout(providerTimeoutMs);
-  const signal = AbortSignal.any([input.signal, deadline]);
+  const budget = executionBudget(providerTimeoutMs);
+  const deadline = () => Math.min(budget.deadline(), turn.deadline());
+  const signal = AbortSignal.any([input.signal, budget.signal]);
   let usage: z.output<typeof providerStep>['usage'];
+  let requests = reportsRequests ? 0 : 1;
   try {
     signal.throwIfAborted();
-    const result = providerStep.safeParse(await abortable(step({ ...input, signal }), signal));
+    const result = providerStep.safeParse(await abortable(step({ ...input, signal, deadline: deadline(), currentDeadline: deadline,
+      ...(evaluationPacing && { pauseForPacing: wait => pauseForPacing(turn, budget, wait) }), onRequest: () => requests++ }), signal));
     if (!result.success) throw new ProviderFailure('PROVIDER_INVALID_RESPONSE');
     usage = result.data.usage;
     return result.data.output;
   } catch (error) {
     if (input.signal.aborted) throw new ProviderFailure('TURN_CANCELLED');
-    if (deadline.aborted) throw new ProviderFailure('PROVIDER_TIMEOUT');
+    if (budget.signal.aborted) throw new ProviderFailure('PROVIDER_TIMEOUT');
     throw error instanceof ProviderFailure ? error : new ProviderFailure('PROVIDER_INVALID_RESPONSE');
   } finally {
-    publish({ type: 'usage', requests: 1, duration_ms: Math.round(performance.now() - started),
+    budget.close();
+    publish({ type: 'usage', requests, duration_ms: Math.round(performance.now() - started),
       ...(usage?.input_tokens !== undefined ? { input_tokens: usage.input_tokens } : {}),
       ...(usage?.output_tokens !== undefined ? { output_tokens: usage.output_tokens } : {}) });
   }
@@ -419,30 +518,42 @@ async function invokeProvider(step: GenieProvider['step'], input: ProviderInput,
 
 function providerMessage(code: string) {
   if (code === 'PROVIDER_RATE_LIMIT') return 'The assistant is currently rate limited. Try again later.';
+  if (code === 'PROVIDER_QUOTA_EXHAUSTED') return 'The assistant has exhausted its current provider quota. Try again after it resets.';
   if (code === 'PROVIDER_TIMEOUT') return 'The assistant timed out. Try again when ready.';
   if (code === 'TURN_CANCELLED') return 'The turn was cancelled.';
   return 'The assistant could not finish this request.';
 }
 
-function groundDiscovery(observations: ProviderObservation[], events: Receipt) {
-  const result = [...observations].reverse().find(entry => entry.name === 'search_restaurants' || entry.name === 'get_menu');
-  if (!result) return false;
+type DiscoveryData = McpOutput<'search_restaurants'> | McpOutput<'get_menu'>;
+type DiscoveryResult = { data?: DiscoveryData; error?: string };
+
+function discoveryDishes(data: DiscoveryData) {
+  return 'restaurants' in data ? data.restaurants.flatMap(restaurant => restaurant.dishes.map(dish => ({ ...dish, restaurant_name: restaurant.name })))
+    : data.dishes.map(dish => ({ ...dish, restaurant_name: data.restaurant.name }));
+}
+
+function groundDiscovery(result: DiscoveryResult, events: Receipt, target?: string,
+  privateValues: readonly (string | null | undefined)[] = [], alternatives = false, category?: FoodCategory) {
   if (result.error && result.error !== 'NOT_FOUND') {
     events.push(problem(result.error, 'The catalogue lookup could not be completed. Try a new lookup.'));
     return true;
   }
-  const data = result.data;
-  const dishes = data && 'restaurants' in data
-    ? data.restaurants.flatMap(restaurant => restaurant.dishes.map(dish => ({ ...dish, restaurant_name: restaurant.name })))
-    : data && 'restaurant' in data && data.restaurant && data.dishes
-      ? data.dishes.map(dish => ({ ...dish, restaurant_name: data.restaurant!.name })) : [];
-  const options = dishes.slice(0, 3).map(({ id, restaurant_id, restaurant_name, name, price, eta_minutes }) => ({
-    id, restaurant_id, restaurant_name, name, price, eta_minutes
+  const dishes = result.data ? discoveryDishes(result.data) : [];
+  const seen = new Set<string>();
+  const candidates = category ? dishes.filter(dish => {
+    const name = normalized(dish.name.replace(/\s*\([^()]*\)$/, ''));
+    if (seen.has(name) || !matchesFoodCategory(category, dish.name)) return false;
+    seen.add(name);
+    return true;
+  }) : dishes;
+  const options = candidates.slice(0, 3).map(({ id, restaurant_id, restaurant_name, name, price, eta_minutes }) => ({
+    id, restaurant_id, restaurant_name: redact(restaurant_name, privateValues).slice(0, 180), name: redact(name, privateValues).slice(0, 180), price, eta_minutes
   }));
   events.push({ type: 'suggestions', dishes: options });
   events.push({ type: 'assistant', text: options.length
-    ? options.map(dish => `${dish.name} (${dish.id}) from ${dish.restaurant_name}, ₹${dish.price}, estimated ${dish.eta_minutes} min`).join('\n')
-    : 'No eligible dishes matched this lookup. Would you like to try a different dish or restaurant?' });
+    ? (alternatives ? `No eligible dishes matched “${redact(target ?? 'this request', privateValues)}”. Related alternatives within your restrictions:\n` : '') +
+      options.map(dish => `${dish.name} (${dish.id}) from ${dish.restaurant_name}, ₹${dish.price}, estimated ${dish.eta_minutes} min`).join('\n')
+    : `No eligible dishes matched ${target ? `“${redact(target, privateValues)}”` : 'this lookup'} with your current restrictions. Which related dish or restaurant would you like me to look up?` });
   return true;
 }
 

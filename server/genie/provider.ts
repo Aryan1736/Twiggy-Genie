@@ -84,6 +84,10 @@ export type ProviderInput = {
   clarification: string | null;
   action_candidate?: ProposedAction;
   signal: AbortSignal;
+  deadline?: number;
+  currentDeadline?: () => number;
+  pauseForPacing?: (wait: () => Promise<boolean>) => Promise<boolean>;
+  onRequest?: () => void;
 };
 
 export const providerStep = z.strictObject({
@@ -98,6 +102,7 @@ export const providerStep = z.strictObject({
 });
 
 export interface GenieProvider {
+  reportsRequests?: true;
   // Implementations may reject on provider errors or AbortSignal. Only structured output is used.
   step(input: ProviderInput): Promise<z.input<typeof providerStep>>;
   // Provider-specific function-call metadata can live in a single turn's closure.
