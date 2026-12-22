@@ -4,6 +4,7 @@ import {
   DEFAULT_SPEECH_LOCALE,
   detectSpeechRecognition,
   detectSpeechSynthesis,
+  resolveSpeechOutputLocale,
   type SpeechLocale,
   type SpeechRecognitionSnapshot,
   type SpeechSynthesisSnapshot,
@@ -102,7 +103,7 @@ export function useVoiceControls({ onTranscriptChange }: UseVoiceControlsOptions
       synth.stop();
       return;
     }
-    synth.speak(key, text, localeRef.current);
+    synth.speak(key, text, resolveSpeechOutputLocale(text, localeRef.current));
   }, []);
 
   const maybeAutoSpeak = useCallback((key: string, text: string) => {
@@ -113,7 +114,7 @@ export function useVoiceControls({ onTranscriptChange }: UseVoiceControlsOptions
     if (rec.status === 'starting' || rec.status === 'listening' || rec.status === 'processing') {
       return;
     }
-    coordinator.synthesis.speakIfNew(key, text, localeRef.current);
+    coordinator.synthesis.speakIfNew(key, text, resolveSpeechOutputLocale(text, localeRef.current));
   }, []);
 
   const markTurnSeen = useCallback((key: string) => {
