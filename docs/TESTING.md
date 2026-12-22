@@ -1,6 +1,40 @@
 # Verification and eval plan
 Use a disposable test database for integration tests. Run the starter audit, demo and tests with the original ignored data. Record commands, environment, commit and results.
 
+## P9-R independent preference memory review
+
+`git fetch origin` confirmed that HEAD, `origin/main` and their merge base were all `1217d4d`. The review continued on the uncommitted `feat/preference-memory` branch.
+
+- Empty history was intercepting ordinary discovery and asking users to choose a course they had already specified. Ordinary requests now fall through to their existing discovery path, and an explicit history request can still use an already specified course or task dish or cuisine.
+- A history request without a separate food noun lost personalization when it added shopping qualifiers. “Recommend based on my past orders Jain without peanuts under ₹220 in 45 minutes” now takes the same policy-filtered path as its “recommend something” equivalent. A local parser probe checked 216 broad and history request combinations for diet, allergen, price and ETA preservation.
+- The real-MCP regression checks the boundary immediately before and at simulated delivery, cancelled orders, another account's empty history, current diet and allergen rules, budget, ETA, a closed historical restaurant, explicit dish discovery and ordinary course ordering. It compares displayed results with an independently authenticated MCP read and checks for cart or order changes.
+- The review traced the owner filter and 30-order window to the existing order query. It checked frequency, recency and stable MCP ordering, and verified that explanations come from changes to currently eligible options. Raw history stays in the host.
+- The two extra test sessions use the existing signup service directly. The other signup fixtures still use HTTP, and the production signup and login limiter remains at 20 per 15 minutes.
+
+Verification used Node 24.24.0 and a new disposable PostgreSQL 18.3 cluster on loopback port 55460. Reproduce with the commands in P9-A and the same test settings on a fresh loopback database. All 134 deterministic tests passed in one run across 13 files, and two opt-in live tests were skipped. The review also ran `npm audit --json`, `npm audit --omit=dev --json`, `npm --prefix web audit --json` and `npm --prefix web audit --omit=dev --json`. All four reported zero vulnerabilities. Both typechecks and builds passed. The web build emitted two existing Rollup annotation warnings from Zod.
+
+The SHA-256 comparison covered 191 data, schema, migration and benchmark evidence files. The strict judge, expectations, runner and benchmark evidence match `1217d4d`. Live evaluations were skipped.
+
+## P9-A preference memory
+
+Started from synchronized `main` at `1217d4d` and verified on `feat/preference-memory` using Node 24.24.0 and a fresh disposable PostgreSQL 18.3 cluster on loopback port 55459. To reproduce, point `TEST_DATABASE_URL` at a disposable loopback database, set `GENIE_LIVE_SMOKE=0`, build, and run the tests below.
+
+```powershell
+npm run typecheck
+npm run build
+$suite = @(rg --files -g '*.test.ts' -g '*.integration.ts' tests evals)
+node --test --test-concurrency=1 @suite
+npm --prefix web run typecheck
+npm --prefix web run build
+git diff --check
+```
+
+The unit tests cover per-order counting, normalized cuisine frequency, recency, ranking precedence and the request grammar. The integration regression completes one simulated order, cancels another, checks empty and foreign history, and compares suggestions with an independently authenticated MCP result under current diet, allergen, budget and ETA constraints. It checks course ordering on both accounts and verifies that the recommendations leave carts and orders alone.
+
+The first suite run reached the shared HTTP signup quota in the new regression's setup. The fixture now uses the auth service to create its two disposable sessions. The focused regression passed with real MCP. The rerun of `node --test tests/genie.integration.ts` passed all 18 deterministic Genie tests. Across the full run and targeted rerun, 134 distinct deterministic tests passed and two live tests were skipped. Both typechecks and builds passed. The web build emitted the two existing Rollup annotation warnings from Zod.
+
+SHA-256 comparison verified 191 dataset, migration and benchmark evidence files. Tracked evaluation code and evidence match `1217d4d`. The live benchmark and optional Gemini smokes were skipped.
+
 ## P8-R independent recommendation review and full benchmark
 
 `git fetch origin` verified that HEAD, `origin/main`, and their merge base were all `42b6bf1`. The review preserved the P8-A changes on `fix/recommendation-quality`. All database checks used a new disposable PostgreSQL 18.3 cluster on loopback port 55449.
