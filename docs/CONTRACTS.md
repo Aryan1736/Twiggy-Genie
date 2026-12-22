@@ -172,6 +172,10 @@ data: {"id":"25f22ce1-f407-4b4d-9c25-2df44d48ba22:2:tool_started","conversation_
 | `error` | `code,message,outcome`. Known rejection and uncertain outcome are distinct. |
 | `done` | `message_id`. Last event of a durably settled receipt. |
 
+### Recommendations based on order history
+
+Signed-in chat can use completed orders to rank suggestions for broad recommendation requests and supported history requests such as “Recommend something based on my past orders.” An explicit request can also specify a supported course or add recognized shopping restrictions. Recommendations use the existing `suggestions` event, and an `assistant` event explains when history changes the results. With empty history, ordinary requests use the existing discovery flow. Explicit history requests explain that history is empty and look up an already specified course or saved task dish or cuisine. Otherwise, Genie asks what dish or cuisine the user wants. Submitted constraints, profile policy and current catalogue availability apply through authenticated MCP. History contributes no budget, diet, allergen, cart or checkout authority. The HTTP and MCP schemas stay the same.
+
 ### Approval, cart state and reconnect
 
 For each approval or rejection, send a new `message_id`, the user's `text`, and `reply_to: {preview_id,prompt_id,stage}` copied from the displayed event. For an intentional button click, use `action: {type:"consent",preview_id,prompt_id,stage}` with `text:"Confirm."` or `text:"Reject."`. The two fields are mutually exclusive. Stage two requires its new prompt and a separate submission. See `genieAction` for typed cart and recovery actions.

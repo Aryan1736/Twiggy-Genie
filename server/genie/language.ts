@@ -22,8 +22,36 @@ const courseRequest = new RegExp(
   '|(?:under|within|up to|at most)\\s*(?:inr\\s*|₹\\s*|rs\\.?\\s*)?\\d{1,10}(?: rupees)?))*\\??$'
 );
 
+const broadRecommendation = new RegExp(
+  '^(?:(?:find(?: me)?|show me|suggest|recommend) )?(?:some |an? )?(?:jain |vegetarian |veg )?' +
+  '(?:something(?: nice| good| tasty| to eat)?|anything(?: nice| good| tasty)?|food|dish(?:es)?|(?:food |dish |meal )?(?:ideas|recommendations)|what should i eat)' +
+  '(?: jain| vegetarian| veg)?' +
+  '(?:\\s+(?:(?:without|no|avoid)\\s+(?:any\\s+)?(?:' + allergenNames + ')' +
+  '|(?:under|within|up to|at most)\\s*(?:inr\\s*|₹\\s*|rs\\.?\\s*)?\\d{1,10}(?: rupees)?' +
+  '|(?:within|under|at most|in)\\s+\\d{1,3}\\s*(?:minutes?|mins?)))*$'
+);
+
+export function preferenceRequest(text: string): { explicit: boolean; category?: ReturnType<typeof simpleCourseRequest> } | undefined {
+  const value = command(text).replace(/\?$/, '').trim();
+  const history = /\b(?:based on|from) (?:my (?:(?:past|previous|recent) orders|order history)|what i usually order)\b/;
+  const explicit = history.test(value);
+  const subject = value.replace(history, '').replace(/\s+/g, ' ').trim();
+  const category = explicit ? simpleCourseRequest(subject) : undefined;
+  const broadSubject = explicit ? subject.replace(
+    /^(suggest|recommend|show me)(?=$| (?:jain|vegetarian|veg|no|without|avoid|under|within|up to|at most|in)\b)/,
+    '$1 something'
+  ) : subject;
+  if (!category && !broadRecommendation.test(subject) && !broadRecommendation.test(broadSubject)) return;
+  // Avoid taking over ambiguous or invalid numeric qualifiers.
+  const times = /\b\d{1,3}\s*(?:minutes?|mins?)\b/g;
+  const prices = subject.replace(times, '').match(/\d+/g) ?? [];
+  if ([...subject.matchAll(times)].length > 1 || prices.length > 1 ||
+    prices.some(price => !budget.safeParse(Number(price)).success)) return;
+  return { explicit, category };
+}
+
 // Only take over course requests whose qualifiers the host can apply itself.
-export function simpleCourseRequest(text: string) {
+export function simpleCourseRequest(text: string): 'dessert' | 'meal' | undefined {
   const value = command(text);
   const match = courseRequest.exec(value);
   if (!match) return;

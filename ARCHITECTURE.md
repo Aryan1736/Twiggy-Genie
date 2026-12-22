@@ -100,6 +100,14 @@ Saved city, diet and allergens remain authoritative. Recognized natural-language
 
 Provider calls have a shared 20-second step deadline, capped by the remaining turn time, and produce at most 768 output tokens per request. A turn allows five model steps, four proposed reads and eight MCP calls overall. Identical validated read proposals stop the loop. Gemini uses bounded tool results and at most 12 recent turns with per-message truncation. The host records observed request duration and available input/output token counts. Failed requests retain their safe error classification and omit unknown usage.
 
+### Preference memory from completed orders
+
+For broad recommendations and supported requests such as “Recommend something based on my past orders,” Genie reads up to 30 completed orders for the authenticated account, newest first. A due simulated delivery counts even if tracking has yet to materialize its final status. Cancelled and still-active orders are excluded. Each order contributes one count per dish ID and one count for the restaurant's current catalogue cuisine when that restaurant is available in the catalogue. Most recent order time breaks frequency ties.
+
+The host applies existing discovery policy in one authenticated MCP search. It ranks current results by exact dish frequency and recency, then by cuisine frequency and recency, with MCP ordering as the final tie-breaker. An explicit history request limits suggestions to eligible history matches when available and can offer ordinary suggestions when none match. If history is empty, ordinary requests fall through to existing discovery, and explicit history requests can use an already specified course or task dish or cuisine. User and profile restrictions still determine eligibility. Named-food discovery, ordinary course discovery, and commerce actions keep their existing routes.
+
+The host derives signals on demand from the existing order and catalogue tables. There is no separate stored preference profile. Signals contain no inferred dietary or allergy restrictions and stay in the host. The existing bounded conversation transcript may include the redacted recommendation text shown in chat. Personalization can change which eligible dishes appear and their order. It makes no cart or order changes.
+
 ### Chat transport and durable recovery
 
 Express attaches an SSE observer to the existing Genie service after the owner-scoped turn claim. The observer can publish real tool starts, tool results and provider usage as they happen. The authoritative cart, preview, order and final assistant text are sent from the settled receipt. Public schemas wrap each event with a stable ID, conversation and message UUIDs, and its event index. Tool summaries derive from allowlisted request fields and validated MCP results. Text comes from completed steps and does not stream individual model tokens.

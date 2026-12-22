@@ -82,7 +82,9 @@ The supplementary `edit_cart` tool sets a line's absolute quantity, removes it w
 
 ## Genie and Gemini
 
-The Genie service authenticates existing account sessions and runs actions through the same `/mcp` listener. Use a loopback-capable listener. Conversation and approval state require the additive `20261222120000_genie_foundation` migration, pending on Neon. Start chat at `POST /api/genie/conversations`. Post each user message as JSON with its own UUID and read the SSE response using streaming `fetch`. Tool progress arrives incrementally and assistant text arrives intact after settlement. The message recovery endpoint returns the owned receipt if the stream disconnects. [Architecture](ARCHITECTURE.md#genie-foundation) · [Frontend chat contract](docs/CONTRACTS.md#chat-api)
+The Genie service authenticates existing account sessions and runs actions through the same `/mcp` listener. Use a loopback-capable listener. Conversation and approval state require the additive `20261222120000_genie_foundation` migration. Start chat at `POST /api/genie/conversations`. Post each user message as JSON with its own UUID and read the SSE response using streaming `fetch`. Tool progress arrives incrementally and assistant text arrives intact after settlement. The message recovery endpoint returns the owned receipt if the stream disconnects. [Architecture](ARCHITECTURE.md#genie-foundation) · [Frontend chat contract](docs/CONTRACTS.md#chat-api)
+
+After a simulated delivery completes, try “What should I eat?” or “Recommend something based on my past orders.” Genie can rank eligible dishes and cuisines from your recent completed orders and explain when that changes its suggestions. The current menu, saved profile and stated restrictions still apply. Adding a suggestion to your cart requires a separate request. [Preference memory](ARCHITECTURE.md#preference-memory-from-completed-orders)
 
 `npm run test:genie` and `npm run test:chat` exercise real MCP with scripted providers. The commerce API, evaluator MCP and deterministic tests work without Gemini credentials. Use `npm run test:chat:live` for a small opt-in Gemini discovery and reconnect smoke over HTTP.
 
@@ -92,7 +94,7 @@ Google's unpaid Gemini terms allow submitted content to be used for product impr
 
 ## Checks
 
-P4-R passed 104 deterministic tests and a local live chat smoke on disposable PostgreSQL. The Genie migration remains pending on Neon because both direct preflight connections timed out. Use the local database setup for development until hosted verification can resume. [Review evidence](docs/TESTING.md#p4-r-independent-review)
+P7-A verified the existing Genie migration on Neon. Use a disposable PostgreSQL database for local integration tests. [Hosted database evidence](docs/TESTING.md#p7-a-neon-recovery-and-hosted-database-verification)
 
 ```sh
 npm run typecheck

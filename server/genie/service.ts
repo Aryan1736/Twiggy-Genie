@@ -15,8 +15,9 @@ import { cartItemQuestion, ownedOrderReference, resolveAction, type Call } from 
 import { categoryTerm, discoveryReply, foodCategory, foodPreferenceQuestion, lacksFoodPreference, matchesFoodCategory, type FoodCategory } from './discovery.ts';
 import { createGeminiProvider, providerTimeoutMs } from './gemini.ts';
 import { executionBudget, pauseForPacing, type ExecutionBudget } from './execution-budget.ts';
-import { mutationIntent, normalized, orderRequest, requestedDish, shoppingFromText, simpleCourseRequest, unsupportedAllergy, wantsPreview } from './language.ts';
+import { mutationIntent, normalized, orderRequest, preferenceRequest, requestedDish, shoppingFromText, simpleCourseRequest, unsupportedAllergy, wantsPreview } from './language.ts';
 import { createGenieMcp, type AccountPrincipal } from './mcp.ts';
+import { rankByPreferences, readPreferences } from './preferences.ts';
 import {
   allowedTools, isReadTool, providerMessages, providerResult, providerStep, safeCart, safeCode, ProviderFailure,
   type GenieProvider, type ProviderInput, type ProviderObservation, type ProposedAction
@@ -279,6 +280,25 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       else await applyCart(resolved.action, resolved.cart);
       return;
     }
+    const preference = !intent && preferenceRequest(input.text);
+    if (preference) {
+      const memory = await abortable(readPreferences(db, principal.id, clock()), signal);
+      const hasHistory = memory.dishes.size > 0 || memory.cuisines.size > 0;
+      if (!hasHistory && preference.explicit) {
+        events.push({ type: 'assistant', text: 'I don’t have completed orders to use yet.' });
+        if (!preference.category && !shopping.dish && !shopping.cuisine) {
+          clarify(foodPreferenceQuestion);
+          return;
+        }
+      }
+      if (hasHistory || preference.explicit) {
+        const data = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
+        groundDiscovery({ data }, events, preference.category, privateValues, false, preference.category,
+          hasHistory ? { memory, explicit: preference.explicit } : undefined);
+        changes.clarification = null;
+        return;
+      }
+    }
     if (!intent && lacksFoodPreference(input.text)) {
       clarify(foodPreferenceQuestion);
       return;
@@ -535,30 +555,49 @@ type DiscoveryData = McpOutput<'search_restaurants'> | McpOutput<'get_menu'>;
 type DiscoveryResult = { data?: DiscoveryData; error?: string };
 
 function discoveryDishes(data: DiscoveryData) {
-  return 'restaurants' in data ? data.restaurants.flatMap(restaurant => restaurant.dishes.map(dish => ({ ...dish, restaurant_name: restaurant.name })))
-    : data.dishes.map(dish => ({ ...dish, restaurant_name: data.restaurant.name }));
+  return 'restaurants' in data ? data.restaurants.flatMap(restaurant => restaurant.dishes.map(dish => ({
+    ...dish, restaurant_name: restaurant.name, cuisine: restaurant.cuisine
+  }))) : data.dishes.map(dish => ({ ...dish, restaurant_name: data.restaurant.name, cuisine: data.restaurant.cuisine }));
 }
 
 function groundDiscovery(result: DiscoveryResult, events: Receipt, target?: string,
-  privateValues: readonly (string | null | undefined)[] = [], alternatives = false, category?: FoodCategory) {
+  privateValues: readonly (string | null | undefined)[] = [], alternatives = false, category?: FoodCategory,
+  preference?: { memory: Awaited<ReturnType<typeof readPreferences>>; explicit: boolean }) {
   if (result.error && result.error !== 'NOT_FOUND') {
     events.push(problem(result.error, 'The catalogue lookup could not be completed. Try a new lookup.'));
     return true;
   }
   const dishes = result.data ? discoveryDishes(result.data) : [];
-  const seen = new Set<string>();
-  const candidates = category ? dishes.filter(dish => {
-    const name = normalized(dish.name.replace(/\s*\([^()]*\)$/, ''));
-    if (seen.has(name) || !matchesFoodCategory(category, dish.name)) return false;
-    seen.add(name);
-    return true;
-  }) : dishes;
-  const options = candidates.slice(0, 3).map(({ id, restaurant_id, restaurant_name, name, price, eta_minutes }) => ({
+  const eligible = category ? dishes.filter(dish => matchesFoodCategory(category, dish.name)) : dishes;
+  function top(candidates: typeof dishes) {
+    const seen = new Set<string>();
+    return (category ? candidates.filter(dish => {
+      const name = normalized(dish.name.replace(/\s*\([^()]*\)$/, ''));
+      if (seen.has(name)) return false;
+      seen.add(name);
+      return true;
+    }) : candidates).slice(0, 3);
+  }
+  const baseline = top(eligible);
+  let selected = baseline;
+  let explanation = '';
+  if (preference) {
+    const ranked = rankByPreferences(eligible, preference.memory);
+    const matches = ranked.filter(candidate => candidate.exact || candidate.cuisine);
+    selected = top((preference.explicit && matches.length ? matches : ranked).map(candidate => candidate.dish));
+    const changed = selected.find((dish, index) => dish.id !== baseline[index]?.id);
+    if (changed) explanation = preference.memory.dishes.has(changed.id)
+      ? 'I prioritized a dish from your completed orders.\n'
+      : 'I prioritized a cuisine from your completed orders.\n';
+    else if (selected.length < baseline.length) explanation = 'I limited these suggestions to dishes or cuisines from your completed orders.\n';
+    else if (preference.explicit && !matches.length) explanation = 'Your past dishes and cuisines didn’t match this lookup. Here are other eligible options.\n';
+  }
+  const options = selected.map(({ id, restaurant_id, restaurant_name, name, price, eta_minutes }) => ({
     id, restaurant_id, restaurant_name: redact(restaurant_name, privateValues).slice(0, 180), name: redact(name, privateValues).slice(0, 180), price, eta_minutes
   }));
   events.push({ type: 'suggestions', dishes: options });
   events.push({ type: 'assistant', text: options.length
-    ? (alternatives ? `No eligible dishes matched “${redact(target ?? 'this request', privateValues)}”. Related alternatives within your restrictions:\n` : '') +
+    ? explanation + (alternatives ? `No eligible dishes matched “${redact(target ?? 'this request', privateValues)}”. Related alternatives within your restrictions:\n` : '') +
       options.map(dish => `${dish.name} (${dish.id}) from ${dish.restaurant_name}, ₹${dish.price}, estimated ${dish.eta_minutes} min`).join('\n')
     : `No eligible dishes matched ${target ? `“${redact(target, privateValues)}”` : 'this lookup'} with your current restrictions. Which related dish or restaurant would you like me to look up?` });
   return true;

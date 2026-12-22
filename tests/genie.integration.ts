@@ -10,6 +10,7 @@ import type { GenieProvider } from '../server/genie/provider.ts';
 import type { createGenie } from '../server/genie/service.ts';
 import type { GenieAction, GenieEvent, PreviewDisplay } from '../shared/genie.ts';
 import type { ProfileInput } from '../shared/http.ts';
+import type { McpOutput } from '../shared/mcp.ts';
 import { testDatabaseTarget } from './test-database.ts';
 
 async function built<Module>(path: string) {
@@ -79,17 +80,25 @@ const high = { restaurant_id: 'R044', dish_id: 'D1077', quantity: 10 };
 
 async function account(profile: Partial<ProfileInput> = {}) {
   const signup = await fetch(new URL('/api/auth/signup', origin), {
-    method: 'POST', headers, body: JSON.stringify({
-      email: `${randomUUID()}@example.test`, password: 'disposable-test-password',
-      profile: { diet: 'veg', allergens: ['peanut'], city: 'Bengaluru', budget: 3000, address: 'Private Test Address', ...profile }
-    })
+    method: 'POST', headers, body: JSON.stringify(signupBody(profile))
   });
   assert.equal(signup.status, 201);
   const cookie = signup.headers.get('set-cookie')?.split(';')[0];
   assert(cookie);
+  return signedInAccount(cookie);
+}
+
+function signupBody(profile: Partial<ProfileInput>) {
+  return {
+    email: `${randomUUID()}@example.test`, password: 'disposable-test-password',
+    profile: { diet: 'veg', allergens: ['peanut'], city: 'Bengaluru', budget: 3000, address: 'Private Test Address', ...profile }
+  };
+}
+
+async function signedInAccount(cookie: string) {
   const req = { get: (name: string) => name === 'cookie' ? cookie : undefined } as Request;
   async function rest(path: string, method = 'GET', body?: unknown) {
-    const response = await fetch(new URL(path, origin), { method, headers: { ...headers, Cookie: cookie! },
+    const response = await fetch(new URL(path, origin), { method, headers: { ...headers, Cookie: cookie },
       body: body === undefined ? undefined : JSON.stringify(body) });
     assert.equal(response.status, 200);
     return response.json();
@@ -588,6 +597,108 @@ test('task diet and allergens still block a cart modified outside Genie before p
   } finally {
     await db.dish.update({ where: { id: dish.id }, data: { allergens: dish.allergens } });
   }
+});
+
+test('only completed owned orders affect read-only recommendations grounded in current MCP results', async () => {
+  const auth = createAuth(db, config);
+  // The existing HTTP fixtures use the listener's full signup quota.
+  const createFixture = async () => signedInAccount(auth.cookieName + '=' + await auth.signup(signupBody({ allergens: [] })));
+  const a = await createFixture();
+  const b = await createFixture();
+  const host = newHost({ provider: { async step() { assert.fail('Preference lookups require no provider steps'); } } });
+  const place = async (args: typeof dosa) => {
+    const { id, preview } = await prepare(a, args);
+    const placed = (await genie.send(a.req, id, consent(preview))).find(event => event.type === 'order');
+    assert(placed);
+    return placed.order.id;
+  };
+  const cancelled = await place({ restaurant_id: 'R007', dish_id: 'D0156', quantity: 1 });
+  const cancel = await genie.create(a.req);
+  assert((await genie.send(a.req, cancel.id, message('Cancel', { type: 'cancel', args: { order_id: cancelled } })))
+    .some(event => event.type === 'order' && event.order.status === 'CANCELLED'));
+  const favorite = await place(dosa);
+  const prompt = 'Recommend something based on my past orders';
+  const send = async (owner: Account, text: string) => host.send(owner.req, (await host.create(owner.req)).id, message(text));
+  const empty = (events: GenieEvent[]) => {
+    assert(events.some(event => event.type === 'assistant' && event.text.includes('don’t have completed orders')));
+    assert(events.some(event => event.type === 'clarification'));
+    assert(!events.some(event => event.type === 'suggestions' || event.type === 'tool'));
+  };
+  empty(await send(a, prompt));
+  const favoriteRow = (await orders(a)).find(order => order.id === favorite);
+  assert(favoriteRow);
+  const readMemory = await built<typeof import('../server/genie/preferences.ts')>('genie/preferences');
+  const delivery = favoriteRow.estimated_delivery_at.getTime();
+  assert.equal((await readMemory.readPreferences(db, a.id, new Date(delivery - 1))).dishes.size, 0);
+  assert((await readMemory.readPreferences(db, a.id, new Date(delivery))).dishes.has(dosa.dish_id));
+  now += 120_000;
+  empty(await send(b, prompt));
+  const memory = await readMemory.readPreferences(db, a.id, clock());
+  assert.deepEqual([...memory.dishes.keys()], [dosa.dish_id]);
+  assert.deepEqual([...memory.cuisines.keys()], ['south indian']);
+  assert.equal((await orders(a)).find(order => order.id === favorite)?.status, 'PLACED');
+
+  const suggestions = (events: GenieEvent[]) => {
+    assert.deepEqual(events.flatMap(event => event.type === 'tool' ? [event.name] : []), ['search_restaurants']);
+    const result = events.find(event => event.type === 'suggestions');
+    assert(result && result.dishes.length);
+    return result.dishes;
+  };
+  const broad = await send(a, 'What should I eat?');
+  assert.equal(suggestions(broad)[0].id, dosa.dish_id);
+  assert(broad.some(event => event.type === 'assistant' && event.text.startsWith('I prioritized a dish from your completed orders.')));
+  assert.equal(suggestions(await send(a, prompt))[0].id, dosa.dish_id);
+  const ordinaryDinner = suggestions(await send(b, 'Suggest dinner'));
+  assert.deepEqual(suggestions(await send(a, 'Suggest dinner')), ordinaryDinner);
+  const emptyDinner = await send(b, 'Suggest dinner based on my past orders');
+  assert(!emptyDinner.some(event => event.type === 'clarification'));
+  assert.deepEqual(suggestions(emptyDinner), ordinaryDinner);
+
+  const restricted = suggestions(await send(a, 'Recommend based on my past orders Jain without peanuts under ₹220 in 45 minutes'));
+  assert(!restricted.some(dish => [dosa.dish_id, 'D0156'].includes(dish.id)));
+  const token = await auth.issueAccountMcp(await auth.authenticateAccount(a.req));
+  const client = await connectMcp(new URL('/mcp', origin), token.token);
+  try {
+    const result = await client.call('search_restaurants', {
+      diet: 'jain', exclude_allergens: ['peanut'], budget: 220, max_eta_minutes: 45, page: 1, limit: 20
+    });
+    assert(result.ok);
+    const restaurants: McpOutput<'search_restaurants'>['restaurants'] = result.data.restaurants;
+    for (const dish of restricted) {
+      const restaurant = restaurants.find(row => row.id === dish.restaurant_id);
+      assert(restaurant);
+      const match = restaurant.dishes.find(row => row.id === dish.id);
+      assert(match?.jain_friendly && !match.allergens.includes('peanut'));
+      assert(match.price <= 220 && match.eta_minutes <= 45);
+      assert.deepEqual(dish, { id: match.id, name: match.name, restaurant_id: match.restaurant_id,
+        restaurant_name: restaurant.name, price: match.price, eta_minutes: match.eta_minutes });
+    }
+  } finally {
+    await client.close();
+    await token.revoke();
+  }
+  await db.restaurant.update({ where: { id: dosa.restaurant_id }, data: { is_open: false } });
+  try {
+    assert(suggestions(await send(a, prompt)).every(dish => dish.restaurant_id !== dosa.restaurant_id));
+  } finally {
+    await db.restaurant.update({ where: { id: dosa.restaurant_id }, data: { is_open: true } });
+  }
+
+  const ordinaryHost = newHost({ provider: { async step(input) {
+    return input.observations.length
+      ? { output: { type: 'answer', text: 'Found eligible dishes.' } }
+      : { output: { type: 'tool', name: 'search_restaurants', args: { dish_name: 'Mysore Masala Dosa' } } };
+  } } });
+  for (const [owner, text, name] of [[a, 'Find Peanut Chikki', 'Peanut Chikki'],
+    [b, 'Recommend food', 'Mysore Masala Dosa']] as const) {
+    const { id } = await ordinaryHost.create(owner.req);
+    const events = await ordinaryHost.send(owner.req, id, message(text));
+    assert(suggestions(events).every(dish => dish.name.includes(name)));
+    assert(!events.some(event => event.type === 'assistant' && event.text.includes('completed orders')));
+  }
+  assert.equal((await a.rest('/api/cart')).total, 0);
+  assert.equal((await orders(a)).length, 2);
+  assert.equal((await orders(b)).length, 0);
 });
 
 test('LIVE Gemini generates real read and action proposals through authenticated MCP', { skip: process.env.GENIE_LIVE_SMOKE !== '1' }, async () => {

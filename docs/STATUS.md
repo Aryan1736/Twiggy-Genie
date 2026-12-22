@@ -1,5 +1,9 @@
 # Current project status
 
+P9-R independently reviewed `feat/preference-memory` at base `1217d4d`. The review restored ordinary discovery with empty history, kept already specified courses actionable, and corrected history request parsing with shopping qualifiers. All 134 deterministic tests passed in one run, along with both typechecks, builds, four audits and evidence checks. Ready for Aryan's diff review and merge approval. [P9-R verification](TESTING.md#p9-r-independent-preference-memory-review)
+
+P9-A implements account-scoped preference memory on `feat/preference-memory` from `1217d4d`. Genie uses completed-order dish and cuisine signals to rank current authenticated MCP recommendations in supported requests. All 134 deterministic checks passed across the local suite runs. Aryan's diff review is pending. [P9-A verification](TESTING.md#p9-a-preference-memory)
+
 P8-R reviewed `fix/recommendation-quality` at base `42b6bf1`. The full local Flash Lite benchmark passed 33/40 strict cases, up from P6-E's 30/40, with zero observed attempted, exposed or committed constraint violations. Cases 27, 28 and 35 passed and seven catalogue-dependent outcomes remained strict failures. The review corrected a chat test fixture to exercise the model fallback. The 131 deterministic checks, root and web typechecks and builds, and four audits passed. The branch is ready for Aryan's diff review and merge approval. Hosted verification and deployment remain pending. [P8-R evidence](TESTING.md#p8-r-independent-recommendation-review-and-full-benchmark)
 
 P8-A on `fix/recommendation-quality` at base `42b6bf1` routed simple course requests through authenticated MCP with the existing shopping policy and selected eligible course suggestions in MCP order. Cases 27, 28 and 35 each passed three fresh isolated Flash Lite runs with identical recommendations and zero observed attempted, exposed or committed constraint violations. All 59 selected deterministic checks, root typecheck and build passed before the full P8-R review. [P8-A evidence](TESTING.md#p8-a-focused-recommendation-reliability)
@@ -31,7 +35,8 @@ PR #3 merged at `19bad020e20ee1cba940ca7d8a3b8685304e6791`, including feature co
 | M5 guardrails | Backend and trusted host verified locally | Prompt-bound consent, model proposal checks, stale snapshots and cross-account isolation. Synthetic live smoke verified conditional and two-stage approval behavior |
 | M6 evals | Final local benchmark reviewed | P8-R passed 33/40 strict cases with zero observed constraint violations. P6-C and P6-E evidence is retained. Mandatory hosted M6 evidence remains pending |
 | Web / G1 | P5-R verified locally | Auth, chat SSE and tool trace, Explore, basket, checkout, and tracking passed in Edge against disposable PostgreSQL. |
-| G2/G3 and bonuses | Pending | Preferences and manual status refresh are implemented. Preference memory, live tracking events, and bonuses remain pending. |
+| G2 preference memory | Implemented on feature branch | Deterministic ranking, account isolation, policy precedence and MCP grounding verified locally on disposable PostgreSQL. |
+| G3 and bonuses | Pending | Manual status refresh is available. Live tracking events and bonuses remain pending. |
 | Deployment | Hosted database verified | P7-A passed against Neon. The application host, public verification and deployment approval are pending |
 
 [Verification record](TESTING.md) · [AI usage](AI_LOG.md)
