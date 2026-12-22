@@ -1,0 +1,31 @@
+{
+  "generated_at": "2026-12-22T13:19:16.706Z",
+  "model": "gemini-3.5-flash-lite",
+  "note": "Separate P12-R regression and usage-accounting check. Does NOT replace or combine with original P12-A 7/8 benchmark (evals/evidence/hinglish-eval.json).",
+  "results": [
+    {
+      "id": "H03-R",
+      "title": "Devanagari numeral ₹300 Jain + peanut allergy (post-fix)",
+      "passed": true,
+      "constraint_violations": 0,
+      "tool_calls": 1,
+      "provider_requests": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "latency_ms": 478,
+      "notes": "3 safe Jain dish(es) <= ₹300 (D1832:₹272, D1833:₹272, D0932:₹270); D0031 excluded"
+    },
+    {
+      "id": "H01-USAGE",
+      "title": "Provider-backed Roman Hinglish discovery (usage accounting check)",
+      "passed": true,
+      "constraint_violations": 0,
+      "tool_calls": 1,
+      "provider_requests": 2,
+      "input_tokens": 5042,
+      "output_tokens": 295,
+      "latency_ms": 10177,
+      "notes": "3 dish(es) <= ₹350"
+    }
+  ]
+}

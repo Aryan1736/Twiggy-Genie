@@ -15,7 +15,7 @@ import { cartItemQuestion, ownedOrderReference, resolveAction, type Call } from 
 import { categoryTerm, discoveryReply, foodCategory, foodPreferenceQuestion, lacksFoodPreference, matchesFoodCategory, type FoodCategory } from './discovery.ts';
 import { createGeminiProvider, providerTimeoutMs } from './gemini.ts';
 import { executionBudget, pauseForPacing, type ExecutionBudget } from './execution-budget.ts';
-import { mutationIntent, normalized, orderRequest, preferenceRequest, requestedDish, shoppingFromText, simpleCourseRequest, unsupportedAllergy, wantsPreview } from './language.ts';
+import { detectResponseLanguage, mutationIntent, normalized, orderRequest, preferenceRequest, requestedDish, shoppingFromText, simpleCourseRequest, unsupportedAllergy, wantsPreview, type ResponseLanguage } from './language.ts';
 import { createGenieMcp, type AccountPrincipal } from './mcp.ts';
 import { rankByPreferences, readPreferences } from './preferences.ts';
 import {
@@ -158,6 +158,8 @@ export function createGenie(db: PrismaClient, config: Config, options: {
   async function run(principal: AccountPrincipal, row: GenieConversation, input: Message, signal: AbortSignal, turn: ExecutionBudget,
     call: Call, events: Receipt, changes: Prisma.GenieConversationUpdateInput, privateValues: readonly (string | null | undefined)[],
     publish: (event: GenieEvent) => void) {
+    const lang = detectResponseLanguage(input.text);
+    const t = (en: string, hinglish: string, hi: string) => lang === 'hi' ? hi : lang === 'hinglish' ? hinglish : en;
     const action = input.action ?? (input.reply_to ? { type: 'consent' as const, ...input.reply_to }
       : wantsPreview(input.text) ? { type: 'preview' as const } : undefined);
     const clarify = (text: string) => {
@@ -169,7 +171,9 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       if ('question' in request) { clarify(request.question); return; }
       const history = await state.history(principal.id, row.id);
       const order_id = ownedOrderReference(request.reference, history.turns, request.latest);
-      if (!order_id) clarify(`Which order should I ${request.tool === 'track_order' ? 'track' : 'cancel'}? Send its order ID.`);
+      if (!order_id) clarify(request.tool === 'track_order'
+        ? t('Which order should I track? Send its order ID.', 'Kaunsa order track karna hai? Uska order ID bhejein.', 'कौन सा ऑर्डर ट्रैक करना है? उसका ऑर्डर आईडी भेजें।')
+        : t('Which order should I cancel? Send its order ID.', 'Kaunsa order cancel karna hai? Uska order ID bhejein.', 'कौन सा ऑर्डर रद्द करना है? उसका ऑर्डर आईडी भेजें।'));
       else events.push({ type: 'order', order: await call(request.tool, { order_id }) });
       return;
     }
@@ -177,7 +181,11 @@ export function createGenie(db: PrismaClient, config: Config, options: {
     const saved = { city, diet, allergens, budget: budget ?? undefined };
     const priorShopping = shoppingConstraints.parse(row.constraints);
     if (!action && unsupportedAllergy(input.text)) {
-      const text = 'The catalogue cannot verify that allergy. Update the shopping restrictions before requesting recommendations or checkout.';
+      const text = t(
+        'The catalogue cannot verify that allergy. Update the shopping restrictions before requesting recommendations or checkout.',
+        'Catalogue is allergy ya exclusion ko verify nahi kar sakta. Recommendations ya checkout se pehle shopping restrictions update karein.',
+        'कैटलॉग इस एलर्जी या एक्सक्लूज़न को सत्यापित नहीं कर सकता। सुझाव या चेकआउट से पहले शॉपिंग प्रतिबंध अपडेट करें।'
+      );
       await state.beforeChange(principal.id, row, { ...priorShopping, unverified_allergy: true });
       changes.clarification = text;
       events.push({ type: 'clarification', text });
@@ -189,7 +197,11 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       intent?.kind === 'clear' || (intent?.kind === 'set' && intent.count === 0);
     if (priorShopping.unverified_allergy && !remediation &&
       action?.type !== 'cancel' && action?.type !== 'constraints') {
-      events.push(problem('ALLERGEN_UNKNOWN', 'The catalogue cannot verify the recorded allergy. Update the shopping restrictions to continue.'));
+      events.push(problem('ALLERGEN_UNKNOWN', t(
+        'The catalogue cannot verify the recorded allergy. Update the shopping restrictions to continue.',
+        'Recorded allergy ko catalogue verify nahi kar sakta. Aage badhne ke liye shopping restrictions update karein.',
+        'दर्ज की गई एलर्जी को कैटलॉग सत्यापित नहीं कर सकता। आगे बढ़ने के लिए शॉपिंग प्रतिबंध अपडेट करें।'
+      )));
       return;
     }
     const shopping = !action ? shoppingFromText(input.text, priorShopping) : priorShopping;
@@ -263,7 +275,11 @@ export function createGenie(db: PrismaClient, config: Config, options: {
     }
     const checkout_pending = !updatedConstraints && (row.phase === 'AWAITING_FIRST' || row.phase === 'AWAITING_SECOND');
     if (checkout_pending && !intent) {
-      clarify('Use the current checkout prompt to confirm or reject, or request an explicit cart edit.');
+      clarify(t(
+        'Use the current checkout prompt to confirm or reject, or request an explicit cart edit.',
+        'Current checkout prompt se confirm ya reject karein, ya alag se cart edit request karein.',
+        'कृपया वर्तमान चेकआउट प्रॉम्प्ट से पुष्टि या अस्वीकार करें, या अलग से कार्ट बदलाव का अनुरोध करें।'
+      ));
       return;
     }
     async function applyCart(action: Exclude<ProposedAction, { type: 'cancel' }>, snapshot?: McpOutput<'view_cart'>) {
@@ -294,7 +310,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       if (hasHistory || preference.explicit) {
         const data = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
         groundDiscovery({ data }, events, preference.category, privateValues, false, preference.category,
-          hasHistory ? { memory, explicit: preference.explicit } : undefined);
+          hasHistory ? { memory, explicit: preference.explicit } : undefined, lang);
         changes.clarification = null;
         return;
       }
@@ -308,14 +324,14 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       const data = await call('search_restaurants', { ...policy.discover({ dish_name: reply }), page: 1, limit: 20 });
       const result = data.total || row.clarification !== foodPreferenceQuestion || shopping.dish
         ? data : await call('search_restaurants', { ...policy.discover({ cuisine: reply }), page: 1, limit: 20 });
-      groundDiscovery({ data: result }, events, shopping.dish ?? reply, privateValues);
+      groundDiscovery({ data: result }, events, shopping.dish ?? reply, privateValues, false, undefined, undefined, lang);
       changes.clarification = null;
       return;
     }
     const course = !intent && simpleCourseRequest(input.text);
     if (course) {
       const data = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
-      groundDiscovery({ data }, events, course, privateValues, false, course);
+      groundDiscovery({ data }, events, course, privateValues, false, course, undefined, lang);
       changes.clarification = null;
       return;
     }
@@ -325,7 +341,11 @@ export function createGenie(db: PrismaClient, config: Config, options: {
     }
     const history = await state.history(principal.id, row.id);
     if (updatedConstraints && shopping.shopping_budget !== priorShopping.shopping_budget && !intent) {
-      events.push({ type: 'assistant', text: `Shopping budget set to ₹${shopping.shopping_budget}.` });
+      events.push({ type: 'assistant', text: t(
+        `Shopping budget set to ₹${shopping.shopping_budget}.`,
+        `Shopping budget ₹${shopping.shopping_budget} set ho gaya hai.`,
+        `शॉपिंग बजट ₹${shopping.shopping_budget} सेट हो गया है।`
+      ) });
       return;
     }
     const observations: ProviderObservation[] = [];
@@ -378,7 +398,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
     }
     function show(alternatives = false) {
       if (!grounded) return false;
-      groundDiscovery(grounded, events, target ?? category, privateValues, alternatives, category);
+      groundDiscovery(grounded, events, target ?? category, privateValues, alternatives, category, undefined, lang);
       if (grounded.data) changes.clarification = null;
       return true;
     }
@@ -562,9 +582,15 @@ function discoveryDishes(data: DiscoveryData) {
 
 function groundDiscovery(result: DiscoveryResult, events: Receipt, target?: string,
   privateValues: readonly (string | null | undefined)[] = [], alternatives = false, category?: FoodCategory,
-  preference?: { memory: Awaited<ReturnType<typeof readPreferences>>; explicit: boolean }) {
+  preference?: { memory: Awaited<ReturnType<typeof readPreferences>>; explicit: boolean },
+  lang: ResponseLanguage = 'en') {
+  const t = (en: string, hinglish: string, hi: string) => lang === 'hi' ? hi : lang === 'hinglish' ? hinglish : en;
   if (result.error && result.error !== 'NOT_FOUND') {
-    events.push(problem(result.error, 'The catalogue lookup could not be completed. Try a new lookup.'));
+    events.push(problem(result.error, t(
+      'The catalogue lookup could not be completed. Try a new lookup.',
+      'Catalogue lookup complete nahi ho paya. Nayi search try karein.',
+      'कैटलॉग खोज पूरी नहीं हो सकी। कृपया फिर से प्रयास करें।'
+    )));
     return true;
   }
   const dishes = result.data ? discoveryDishes(result.data) : [];
@@ -587,19 +613,28 @@ function groundDiscovery(result: DiscoveryResult, events: Receipt, target?: stri
     selected = top((preference.explicit && matches.length ? matches : ranked).map(candidate => candidate.dish));
     const changed = selected.find((dish, index) => dish.id !== baseline[index]?.id);
     if (changed) explanation = preference.memory.dishes.has(changed.id)
-      ? 'I prioritized a dish from your completed orders.\n'
-      : 'I prioritized a cuisine from your completed orders.\n';
-    else if (selected.length < baseline.length) explanation = 'I limited these suggestions to dishes or cuisines from your completed orders.\n';
-    else if (preference.explicit && !matches.length) explanation = 'Your past dishes and cuisines didn’t match this lookup. Here are other eligible options.\n';
+      ? t('I prioritized a dish from your completed orders.\n', 'Maine aapke pichhle orders ki pasandeeda dish ko upar rakha hai.\n', 'मैंने आपके पिछले ऑर्डर की डिश को प्राथमिकता दी है।\n')
+      : t('I prioritized a cuisine from your completed orders.\n', 'Maine aapke pichhle orders ki cuisine ko upar rakha hai.\n', 'मैंने आपके पिछले ऑर्डर के व्यंजन प्रकार को प्राथमिकता दी है।\n');
+    else if (selected.length < baseline.length) explanation = t('I limited these suggestions to dishes or cuisines from your completed orders.\n', 'Ye suggestions aapke pichhle orders ki dishes ya cuisines tak limited hain.\n', 'ये सुझाव आपके पिछले ऑर्डर की डिश या व्यंजन तक सीमित हैं।\n');
+    else if (preference.explicit && !matches.length) explanation = t('Your past dishes and cuisines didn’t match this lookup. Here are other eligible options.\n', 'Aapki pichhli dishes ya cuisines is search se match nahi hui. Ye dusre eligible options hain.\n', 'आपकी पिछली डिश इस खोज से मेल नहीं खाईं। ये अन्य उपलब्ध विकल्प हैं।\n');
   }
   const options = selected.map(({ id, restaurant_id, restaurant_name, name, price, eta_minutes }) => ({
     id, restaurant_id, restaurant_name: redact(restaurant_name, privateValues).slice(0, 180), name: redact(name, privateValues).slice(0, 180), price, eta_minutes
   }));
+  const safeTarget = redact(target ?? t('this request', 'is request', 'इस अनुरोध'), privateValues);
   events.push({ type: 'suggestions', dishes: options });
   events.push({ type: 'assistant', text: options.length
-    ? explanation + (alternatives ? `No eligible dishes matched “${redact(target ?? 'this request', privateValues)}”. Related alternatives within your restrictions:\n` : '') +
+    ? explanation + (alternatives ? t(
+      `No eligible dishes matched “${safeTarget}”. Related alternatives within your restrictions:\n`,
+      `“${safeTarget}” ke liye koi eligible dish nahi mili. Aapke restrictions ke andar ye related options hain:\n`,
+      `“${safeTarget}” के लिए कोई उपयुक्त डिश नहीं मिली। आपके प्रतिबंधों के अंदर ये संबंधित विकल्प हैं:\n`
+    ) : '') +
       options.map(dish => `${dish.name} (${dish.id}) from ${dish.restaurant_name}, ₹${dish.price}, estimated ${dish.eta_minutes} min`).join('\n')
-    : `No eligible dishes matched ${target ? `“${redact(target, privateValues)}”` : 'this lookup'} with your current restrictions. Which related dish or restaurant would you like me to look up?` });
+    : t(
+      `No eligible dishes matched ${target ? `“${safeTarget}”` : 'this lookup'} with your current restrictions. Which related dish or restaurant would you like me to look up?`,
+      `${target ? `“${safeTarget}”` : 'Is search'} ke liye aapke current restrictions ke andar koi eligible dish nahi mili. Kaunsi related dish ya restaurant dekhna chahenge?`,
+      `${target ? `“${safeTarget}”` : 'इस खोज'} के लिए आपके वर्तमान प्रतिबंधों में कोई उपयुक्त डिश नहीं मिली। आप कौन सी संबंधित डिश या रेस्तरां देखना चाहेंगे?`
+    ) });
   return true;
 }
 

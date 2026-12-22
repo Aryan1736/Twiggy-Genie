@@ -22,9 +22,9 @@ export function discoveryReply(text: string, askedForFood: boolean) {
 
 export type FoodCategory = 'dessert' | 'meal';
 export function foodCategory(text: string): FoodCategory | undefined {
-  const subject = text.split(/\s+(?:without|no|avoid|allergic|from)\b/i)[0];
-  if (/\b(?:desserts?|sweets)\b/i.test(subject)) return 'dessert';
-  if (/\b(?:lunch|dinner|meals?)\b/i.test(subject)) return 'meal';
+  const subject = text.split(/\s+(?:without|no|avoid|allergic|from|bina|बिना)\b/iu)[0];
+  if (/(?<![\p{L}\p{M}\p{N}])(?:desserts?|sweets?|meetha|mitha|mithai|मीठा|मिठाई)(?![\p{L}\p{M}\p{N}])/iu.test(subject)) return 'dessert';
+  if (/(?<![\p{L}\p{M}\p{N}])(?:lunch|dinner|meals?|khana|khane|खाना|खाने)(?![\p{L}\p{M}\p{N}])/iu.test(subject)) return 'meal';
 }
 
 // The source catalogue has names but no course field. Classify on culinary terms, not dish IDs.

@@ -1,6 +1,58 @@
 # Verification and eval plan
 Use a disposable test database for integration tests. Run the starter audit, demo and tests with the original ignored data. Record commands, environment, commit and results.
 
+## P12-R independent Hindi and Hinglish review
+
+Independently reviewed `feat/hinglish-support` against `origin/main` base `d90a8ad15402444877077e718eb2bf76640eddd6` using an isolated disposable PostgreSQL 18.3 cluster (`127.0.0.1:55439`), preserving `.env.local`, supplied data, migrations, historical English benchmark, and P12-A's original 7/8 report.
+
+- **Confirmed & fixed defects:**
+  1. **Eval observer token accounting (High):** `evals/hinglish-live.ts` read `r.input_tokens`/`r.output_tokens` instead of `ProviderRequest.input`/`output`, causing P12-A to report `0 / 0` tokens. Fixed to read `r.input`/`r.output` and report `null` (`unavailable`) when missing. Historical P12-A token totals are treated as unavailable rather than zero.
+  2. **Negated add bypass in `mutationIntent()` (High):** `"Add nahi karna"` matched the English `add (.+)` regex before reaching `NEGATED_OR_CONDITIONAL_MUTATION`. Hoisted `NEGATED_OR_CONDITIONAL_MUTATION` to the top of `mutationIntent()`.
+  3. **`H03` deterministic routing (Medium):** `hindiCourseRequest` lacked optional leading rupee budget and trailing `, <allergen> se allergy hai` clause support, causing `३०० रुपये के अंदर जैन खाना, मूंगफली से एलर्जी है` to fall through to the provider. Updated `hindiCourseRequest` in `server/genie/language.ts`.
+  4. **Missing `"<allergen> nahi / bhi nahi"` extraction (Medium):** `allergenRegex` missed `"Peanut nahi, dairy bhi nahi."` when `"chahiye"` was omitted. Extended pattern to capture optional `bhi` and optional `chahiye`/`चाहिए`.
+  5. **Consent trailing ellipsis/multi-bang (Medium):** `interpretConsent()` used `[.!।]+$`, allowing hesitant ellipses (`"Haan, order kar do..."`) or `!!`. Tightened to `[.!।]$`. Consent remains durably bound via opaque random UUIDs (`preview_id`, `prompt_id`), SHA-256 digests of confirmation IDs, owner/conversation scoping, cart/profile revision checks, and DB transactions (not cryptographic message signatures).
+  6. **Negated cancel without `"order"` & Hindi total verbs (Low):** Added `cancel mat karo` / `cancel nahi karna` without requiring `"order"`, and added `add karo`/`jod do`/`order karo`/Devanagari equivalents to `total_limit` detection.
+
+| Verification command | Result |
+|---|---|
+| **P12-M final single-run 18-file suite** (`--test-concurrency=1`, disposable PG 18 on `55439`) | **180 passed, 0 failed, 2 skipped** (opt-in live smokes; `duration_ms 151155.6142`). |
+| Full 18-file deterministic suite (`--test-concurrency=1`, disposable PG 18 on `55439`) | Initial P12-R run: `178 passed, 2 failed, 2 skipped` (caught defects #2 & #3). Post-fix targeted re-run (`genie-language`, `genie-hinglish`, `genie-hinglish.integration`): **17/17 passed** → superseded by P12-M single-run **180 passed, 0 failed, 2 skipped**. |
+| `npm run typecheck`, `npm --prefix web run typecheck`, `npm run build`, `npm --prefix web run build` | All passed (`0` errors). Root `dist/` rebuilt again after defect #3 fix. |
+| All 4 dependency audits (`npm audit`, `npm audit --omit=dev`, `web` variants) | `0` vulnerabilities across all four. |
+| `git diff --check` & integrity check (`prisma`, `data`, `evals/evidence/benchmark.json`, `REPORT.md`) | Clean (`0` issues / exit `0`). |
+| Separate live regression `evals/hinglish-h03-regression.ts` (Gemini Flash Lite, 7.5s pacing) | `H03-R`: **PASS** (`tools=1, reqs=0, 478ms`, returned `D1832:₹272`, `D1833:₹272`, `D0932:₹270`; peanut `D0031` excluded). `H01-USAGE`: **PASS** (`tools=1, reqs=2, 5,042 input / 295 output tokens, 10,177ms`). Original P12-A `7/8` report preserved separately. |
+
+- **Browser E2E verification (`http://127.0.0.1:4173` → rebuilt API `127.0.0.1:3100` → disposable DB `twiggy_p12r_browser`):**
+  - Caught stale `dist/` before final rebuild; after rebuilding and restarting `3100`, `३०० रुपये के अंदर जैन खाना, मूंगफली से एलर्जी है` completed in `1 step · 131ms` rendering 3 safe Jain cards (`Medu Vada` `D1832` ₹272, `Idli Sambar (Regular)` `D1833` ₹272, `Quinoa Salad (Special)` `D0932` ₹270) with `Lemon Rice` (`D0031`) absent.
+  - Verified `Bina pyaaz aur lahsun ke kuch batao` fail-closed Hinglish clarification (0 suggestions), `Kuch meetha suggest karo` honest zero-dessert Hinglish reply (0 veg desserts in Mumbai seed), `New craving` restriction reset, `en-IN`/`hi-IN` voice selector updating mic `aria-label`, and `Read aloud` buttons.
+  - Responsive checks at `1440×900`, `390×844`, and `320×700`: **0 console errors**, **0 horizontal overflow** (390px showed benign 0.4px DPR rounding; `PROVIDER_NOT_CONFIGURED` code badge wraps mid-word at 320px). Real mic/audible TTS acceptance remains pending P17.
+
+## P12-A Hindi and Hinglish support
+
+Implemented on `feat/hinglish-support` from synchronized `main` (`d90a8ad15402444877077e718eb2bf76640eddd6`). Used an isolated disposable PostgreSQL 18.3 cluster on `127.0.0.1:55439` without modifying `.env.local` or accessing hosted Neon.
+
+- **Key changes:**
+  - `server/genie/language.ts`: Unicode-aware `normalized()` preserving `\p{M}` (Devanagari combining marks/matras) and mapping Devanagari digits (`०–९` → `0–9`); `detectResponseLanguage()` (`'en' | 'hinglish' | 'hi'`); bounded Hindi numeric amount parser (`do sau`, `teen sau`, `paanch sau`, `dedh sau`, `dhai sau`, `2 hazaar`, Devanagari equivalents); Roman Hinglish & Devanagari discovery, dietary (`veg`, `jain`, `shakahari`, `nonveg nahi`), allergen synonym mapping (exact dataset taxonomy only), fail-closed `unsupportedAllergy()` including onion/garlic (`pyaaz`/`lahsun`/`प्याज`/`लहसुन`), cart intents (`add`, increment, `set`, remove, `replace`, `clear`), tracking, and negated cancellation handling.
+  - `server/genie/state.ts`: Strict exact whole-message `interpretConsent()` allowlists for English, Roman Hinglish, and Devanagari Hindi, plus localized reject/clarify responses.
+  - `server/genie/service.ts`, `server/genie/discovery.ts`, `server/genie/actions.ts`, `server/genie/prompt.ts`: Multilingual deterministic host responses preserving exact dish names, IDs, restaurant names, prices, ETAs, and totals; `genie-p12a-v1` prompt instructions; safe empty-name replacement targeting only single-item carts.
+  - `web/src/voice/speech.ts` & `web/src/voice/useVoiceControls.ts`: `resolveSpeechOutputLocale()` selects `'hi-IN'` for Devanagari text even when the mic toggle is `'en-IN'`; no auto-submit, no auto-approve, no paid speech API.
+  - `tests/genie-hinglish.test.ts`: 10 table-driven deterministic regression tests wired into `npm test`.
+  - `evals/hinglish-live.ts`: Separate targeted 8-scenario live multilingual evaluation writing sanitized evidence to `evals/evidence/hinglish-eval.json` and `evals/evidence/HINGLISH_REPORT.md` (preserving historical English `benchmark.json` and `REPORT.md`).
+
+| Verification command | Result |
+|---|---|
+| `npm test` (64 existing + 10 new Hinglish unit tests) | **74 passed, 0 failed** |
+| `node --test tests/frontend.test.ts` | **4 passed, 0 failed** |
+| `node --test tests/genie.integration.ts tests/chat.integration.ts tests/order-events.integration.ts tests/mcp.integration.ts tests/postgres.integration.ts evals/harness.test.ts` (`TEST_DATABASE_URL` on `127.0.0.1:55439`) | **101 passed, 0 failed, 2 skipped** (opt-in live smokes) |
+| **Total distinct deterministic tests** | **179 passed, 0 failed, 2 skipped** |
+| `npm run typecheck` & `npm --prefix web run typecheck` | Passed (`0` errors) |
+| `npm run build` & `npm --prefix web run build` | Passed (rebuilt root after H03 fix) |
+| `npm audit --audit-level=low --omit=dev` & `npm --prefix web audit --audit-level=low --omit=dev` | `0` vulnerabilities each |
+| `git diff --check` | Clean (`0` issues) |
+| `node --env-file-if-exists=.env.local evals/hinglish-live.ts` (Gemini Flash Lite, paced 7.5s) | **7/8 passed, 0 constraint violations**, avg `3.75` tool calls, avg `8,319 ms`, `9` provider requests. `H03` (`३०० रुपये के अंदर जैन खाना, मूंगफली से एलर्जी है`) failed due to greedy comma capture in `hiAllergy` regex; fixed in `server/genie/language.ts` and verified deterministically in `tests/genie-hinglish.test.ts`. |
+
+- **Pending:** Real browser E2E against disposable PostgreSQL for Hindi/Hinglish composer rendering & Devanagari font legibility (`1440×900`, `390×844`, `320×700`) and real microphone/audible TTS acceptance remain pending P12-R / P17.
+
 ## P11-R independent voice ordering review
 
 Reviewed `feat/voice-ordering` against `origin/main` base `5879d9a439dbdec0df57d18ca129c2963687b6ad`. Recovered local PostgreSQL 18 at `C:\Program Files\PostgreSQL\18\bin` (P11-A only checked `PATH`); ran a fresh disposable loopback cluster on `127.0.0.1:55439` without touching `.env.local` or hosted Neon.

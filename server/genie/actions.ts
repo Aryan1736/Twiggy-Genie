@@ -65,8 +65,8 @@ export async function resolveAction(intent: Exclude<MutationIntent, { kind: 'can
     return { cart, action: { type: 'add', args: { dish_id, restaurant_id, quantity: intent.count } } };
   }
   const name = intent.name;
-  const exact = name === undefined ? cart.items : cart.items.filter(line => matches(name, line.dish));
-  const lines = exact.length || name === undefined ? exact : cart.items.filter(line => nameContains(name, line.dish.name));
+  const exact = name === undefined || name === '' ? cart.items : cart.items.filter(line => matches(name, line.dish));
+  const lines = exact.length || name === undefined || name === '' ? exact : cart.items.filter(line => nameContains(name, line.dish.name));
   if (lines.length !== 1 || !cart.restaurant_id) return { question: cartItemQuestion };
   const line = lines[0];
   if (intent.kind === 'set') {

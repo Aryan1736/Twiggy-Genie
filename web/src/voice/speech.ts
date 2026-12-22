@@ -274,6 +274,17 @@ function normalizeLangTag(tag: string): string {
   return tag.trim().toLowerCase().replace(/_/g, '-');
 }
 
+const DEVANAGARI_SCRIPT_RE = /\p{Script=Devanagari}/u;
+
+/**
+ * Picks the synthesis locale for reading a message aloud. Devanagari text always uses
+ * 'hi-IN' even when the composer mic toggle is set to 'en-IN'. Latin English and Roman
+ * Hinglish respect the user's selected locale.
+ */
+export function resolveSpeechOutputLocale(text: string, fallbackLocale: SpeechLocale): SpeechLocale {
+  return DEVANAGARI_SCRIPT_RE.test(text) ? 'hi-IN' : fallbackLocale;
+}
+
 /**
  * Selects the best available synthesis voice for the requested Indian English or Hindi locale,
  * gracefully falling back to supported voices when an exact match is unavailable.
