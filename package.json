@@ -41,6 +41,9 @@
     "zod": "4.6.7"
   },
   "overrides": {
+    "prisma": {
+      "mysql2": "3.25.0"
+    },
     "@prisma/config": {
       "effect": "3.22.6"
     }

@@ -10,7 +10,8 @@ const limit = z.string().regex(/^[1-9]\d?$/).transform(Number).pipe(z.number().m
 export const conversationQuery = z.strictObject({
   limit, cursor: z.string().max(70).transform((value, ctx) => {
     const [updated_at, id, extra] = value.split('~');
-    if (extra !== undefined || !z.iso.datetime({ precision: 3 }).safeParse(updated_at).success || !z.uuid().safeParse(id).success) {
+    if (!updated_at || !id || extra !== undefined ||
+      !z.iso.datetime({ precision: 3 }).safeParse(updated_at).success || !z.uuid().safeParse(id).success) {
       ctx.addIssue({ code: 'custom', message: 'Invalid conversation cursor.' });
       return z.NEVER;
     }

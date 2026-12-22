@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 import { genieMessage, previewDisplay, shoppingConstraints, type GenieEvent } from '../../shared/genie.ts';
 import { withUserWrite } from '../commerce/user-transaction.ts';
+import { isCurrentCheckoutPreview } from '../commerce/checkout.ts';
 import { digest } from '../credentials.ts';
 import { ApiError } from '../errors.ts';
 import { Prisma, type GenieConversation, type PrismaClient } from '../generated/prisma/client.ts';
@@ -86,7 +87,7 @@ export function createGenieState(db: PrismaClient, clock: () => Date) {
     },
     async history(user_id: string, id: string, page?: HistoryPage) {
       const row = await db.genieConversation.findUnique({ where: { id_user_id: { id, user_id } }, select: {
-        id: true, updated_at: true, phase: true, preview: true, clarification: true, constraints: true,
+        id: true, updated_at: true, phase: true, preview: true, confirmation: true, clarification: true, constraints: true,
         turns: { where: page?.before === undefined ? undefined : { sequence: { lt: page.before } },
           take: page && page.limit + 1, orderBy: { sequence: page ? 'desc' : 'asc' }, select: turnFields }
       } });
@@ -94,10 +95,13 @@ export function createGenieState(db: PrismaClient, clock: () => Date) {
       const preview = row.preview === null ? null : previewDisplay.parse(row.preview);
       const awaiting = row.phase === 'AWAITING_FIRST' || row.phase === 'AWAITING_SECOND';
       const expired = awaiting && preview && new Date(preview.expires_at) <= clock();
+      const stale = awaiting && !expired && page && page.before === undefined &&
+        (!row.confirmation || !await isCurrentCheckoutPreview(db, user_id, row.confirmation, clock));
       const turns = page ? row.turns.slice(0, page.limit).reverse() : row.turns;
       return {
         id: row.id, updated_at: row.updated_at, next_before: page && row.turns.length > page.limit ? turns[0].sequence : null,
-        phase: expired ? 'EXPIRED' as const : row.phase, preview: awaiting && !expired ? preview : null,
+        phase: expired ? 'EXPIRED' as const : stale ? 'INVALIDATED' as const : row.phase,
+        preview: awaiting && !expired && !stale ? preview : null,
         recovery_preview_id: row.phase === 'PLACING_FINAL' ? preview?.preview_id : undefined,
         clarification: row.clarification, constraints: shoppingConstraints.parse(row.constraints),
         turns: turns.map(turn => ({ ...turn, receipt: receipt(turn.receipt) }))
