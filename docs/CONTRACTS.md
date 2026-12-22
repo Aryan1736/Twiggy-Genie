@@ -57,6 +57,7 @@ All routes require a session or bearer credential. Cookie-authenticated POSTs us
 | `POST /api/cart/preview` | Accepts JSON `{}`. Returns 200 with `{cart,address,simulated,confirmation_id,expires_at,confirmations_required,approval_step}`. The amount is `cart.total` and the initial step is 1. Preview leaves the cart intact. |
 | `POST /api/orders` | Accepts JSON `{confirmation_id}`. Returns 201 with the order snapshot on placement. Step 1 above ₹2,000 returns 202 with `{status:"CONFIRMATION_REQUIRED",confirmation_id,approval_step:2,confirmations_required:2,expires_at,total}`. After a separate approval, submit that new ID with the same request shape. |
 | `GET /api/orders/:id` | Returns 200 with the caller's order snapshot and persisted events after advancing due simulated stages. Unknown and foreign orders both return 404. |
+| `GET /api/orders/:id/events` | Authenticated SSE (`text/event-stream; charset=utf-8`) for an owned order. Sends an immediate authoritative `snapshot` frame followed by `status` frames as the existing lifecycle service advances due stages or cancellation occurs. Unknown and foreign orders return 404 before opening the stream. |
 | `POST /api/orders/:id/cancel` | Uses the UUID in the path. Returns 200 with the cancelled order. Repeated cancellation returns the original cancellation. An order at or beyond dispatch returns 409 `CANNOT_CANCEL`. |
 
 Order snapshot fields are `id,status,simulated,restaurant_id,restaurant_name,city,address,total,budget?,eta_minutes,created_at,estimated_delivery_at,cancelled_at?,items[{dish_id,name,quantity,unit_price,line_total}],events[{status,occurred_at}]`. The schedule is simulated, dates are ISO UTC, and amounts are whole INR. Account checkout requires a saved address. Evaluation users without an address receive an explicitly simulated city-point or provided-location label.
@@ -73,9 +74,23 @@ A consumed **high-value first** credential returns `PREVIEW_USED` without an ord
 
 The backend checks that the caller presents the right credential at each step. External MCP clients must collect approval before each call to `place_order`. P4 must hold confirmation IDs in server-side conversation state, bound to the authenticated user and preview. Only an explicit user message after the preview can authorize step 1. A high-value challenge must produce a separate prompt before a later explicit user message authorizes step 2. The host must associate each approval with its stage, preview and distinct user-message ID, consume it once, and stop after tool errors or stale edits until it presents a fresh preview. Model output, tool retries and messages received before the relevant prompt cannot supply an approval. Keep IDs away from prompts, UI events and traces.
 
+## Order tracking SSE (`GET /api/orders/:id/events`)
+
+Accepts the same account session cookie or evaluation bearer credential as `GET /api/orders/:id`. If an `Origin` header is present, it must match `APP_ORIGIN` (otherwise 403 `CSRF_REJECTED`). Malformed UUIDs return 400 `INVALID_INPUT`. Unknown and foreign orders both return 404 `NOT_FOUND` before streaming begins. Per-account capacity (4 active streams) returns 429 `RATE_LIMITED` and global capacity (64 active streams) returns 503 `STREAM_BUSY` with `Retry-After: 2`.
+
+Response headers: `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-store, no-transform`, and `X-Accel-Buffering: no`. Heartbeat comments (`: heartbeat`) arrive every 10 seconds. Streams have a 2-minute lifetime cap and a 64 KiB buffered-write guard, and close automatically after terminal states (`DELIVERED` or `CANCELLED`), credential expiry/revocation, client disconnect, or server shutdown.
+
+```text
+id: 8f7f6e56-c075-49ae-9ada-71bb8821178b:1:PLACED
+event: snapshot
+data: {"id":"8f7f6e56-c075-49ae-9ada-71bb8821178b:1:PLACED","order_id":"8f7f6e56-c075-49ae-9ada-71bb8821178b","revision":1,"event":{"type":"snapshot","order":{"id":"8f7f6e56-c075-49ae-9ada-71bb8821178b","status":"PLACED","simulated":true,...}}}
+```
+
+Frame schema (`shared/orders.ts`): `{id, order_id, revision, event}`. `revision` is `order.events.length` (monotonically increasing as persisted `OrderEvent` rows are appended). `event.type` is `snapshot` (first frame on connect/reconnect) or `status` (subsequent transition or cancellation). Clients reject frames with an older `revision` or regressive/conflicting terminal status and recover missed transitions via the fresh authoritative `snapshot` on reconnect. There is no server-side event replay buffer. `GET /api/orders/:id` and MCP `track_order` remain unchanged.
+
 ## Proposed later HTTP
 - GET /api/orders for order listing, subject to contract review.
-- POST /api/chat: {conversation_id?,message}; SSE events below. GET /api/orders/:id/events: authenticated SSE with reconnect snapshot. Final route names subject to freeze.
+- Public HTTPS / reverse-proxy validation for streaming endpoints.
 
 ## MCP /mcp
 

@@ -40,8 +40,8 @@ const challenge = placeOrderInput.extend({
   status: z.literal('CONFIRMATION_REQUIRED'), approval_step: z.literal(2),
   confirmations_required: z.literal(2), expires_at: dateTime, total: money
 });
-const orderStatus = z.enum(['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED']);
-const order = z.strictObject({
+export const orderStatus = z.enum(['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED']);
+export const orderDto = z.strictObject({
   id: orderId, status: orderStatus, simulated: z.literal(true), restaurant_id: restaurantId,
   restaurant_name: z.string(), city: catalogueCity, address: z.string(), total: money,
   budget: budget.optional(), eta_minutes: minutes, created_at: dateTime,
@@ -49,6 +49,7 @@ const order = z.strictObject({
   items: z.array(z.strictObject({ dish_id: dishId, name: z.string(), quantity, unit_price: money, line_total: money })),
   events: z.array(z.strictObject({ status: orderStatus, occurred_at: dateTime }))
 });
+const order = orderDto;
 const orderInput = z.strictObject({ order_id: orderId });
 const editCart = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('set_quantity'), dish_id: dishId, quantity: setCartQuantity.shape.quantity }),

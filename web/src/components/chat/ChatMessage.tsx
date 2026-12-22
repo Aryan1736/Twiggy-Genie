@@ -3,6 +3,7 @@ import { Badge, Mascot } from '../ui';
 import { DishSuggestionCard } from './DishSuggestionCard';
 import { PreviewCard } from './PreviewCard';
 import { OrderTrackingCard } from '../orders/OrderTrackingCard';
+import type { OrderStreamState } from '../../api/order-stream';
 import { buildToolTraceItems, ToolTrace } from './ToolTrace';
 import type {
   CartDto,
@@ -21,6 +22,7 @@ export interface ChatMessageProps {
   activePreview: PreviewDisplayDto | null;
   latestPromptId?: string;
   knownOrdersById: Record<string, OrderDto>;
+  orderStreamStates?: Record<string, OrderStreamState>;
   refreshingOrderId: string | null;
   cancellingOrderId: string | null;
   actionsDisabled?: boolean;
@@ -72,6 +74,7 @@ export function ChatMessage({
   activePreview,
   latestPromptId,
   knownOrdersById,
+  orderStreamStates = {},
   refreshingOrderId,
   cancellingOrderId,
   actionsDisabled = false,
@@ -187,6 +190,7 @@ export function ChatMessage({
               <OrderTrackingCard
                 key={`order-${ev.order.id}-${idx}`}
                 order={liveOrder}
+                liveState={orderStreamStates[liveOrder.id]}
                 refreshing={refreshingOrderId === liveOrder.id}
                 cancelBusy={cancellingOrderId === liveOrder.id}
                 cancelDisabled={actionsDisabled}

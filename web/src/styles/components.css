@@ -1464,6 +1464,59 @@
   color: var(--color-muted-ink);
 }
 
+.order-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.order-live-badge--live {
+  background-color: var(--color-pale-mint);
+  color: var(--color-success-ink);
+}
+
+.order-live-badge--reconnecting {
+  background-color: var(--color-pale-yellow);
+  color: var(--color-ink);
+}
+
+.order-live-badge--unavailable {
+  background-color: var(--color-cream);
+  border-color: var(--color-line);
+  color: var(--color-muted-ink);
+}
+
+.order-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background-color: var(--color-success-ink);
+  animation: order-live-pulse 1.8s ease-in-out infinite;
+}
+
+.order-live-dot--reconnecting {
+  background-color: var(--color-orange);
+}
+
+@keyframes order-live-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .order-live-dot {
+    animation: none;
+  }
+}
+
 /* Explore food view */
 .explore-panel {
   width: 100%;

@@ -1,6 +1,49 @@
 # Verification and eval plan
 Use a disposable test database for integration tests. Run the starter audit, demo and tests with the original ignored data. Record commands, environment, commit and results.
 
+## P10-R independent live order tracking review
+
+Reviewed `feat/live-order-tracking` against `origin/main` base `d7c20ff4357b43ab484792981d91d424386b0794`.
+
+- **Confirmed & fixed defects:**
+  1. **Concurrent admission race (Medium):** `server/commerce/order-events.ts` previously checked `maxPerUser` / `maxGlobal` before and after `await trackOrderWithSchedule` without reserving a slot beforehand, allowing concurrent requests to burst past the cap into PostgreSQL. Now reserves capacity synchronously after auth/validation and releases it in `catch` / `cleanup`.
+  2. **Uncaught stream write / socket error (Low-Medium):** Wrapped `res.write` inside `writeRaw` with `try/catch` (calling `cleanup()` and `res.destroy()`) and attached `res.once('error', handleDisconnect)` so heartbeat writes and TCP resets cannot leave timers or leaked capacity.
+  3. **Test script wiring & regression coverage (Low-Medium):** Added `tests/order-events.test.ts` to `npm test`, added `npm run test:order-events`, and added unit/integration regressions for concurrent burst admission (`429 RATE_LIMITED`), global cap (`503 STREAM_BUSY` with `Retry-After: 2`), evaluation bearer isolation/access, graceful shutdown (`closeOrderStreams`), `401` immediate stop, retry exhaustion, and healthy lifetime reconnect.
+- **Verified without changes:** Both account session cookies and evaluation bearers are intentionally accepted on `GET /api/orders/:id/events` to match `GET /api/orders/:id` and `POST /api/orders/:id/cancel`; invalid explicit bearers never fall back to cookies. Post-commit `notifyOrderChanged` prevents uncommitted publication. `OrderStreamManager` holds `unavailable` entries until manual `reconnect()` or leaving the view to prevent retry loops.
+- **No frontend files changed during P10-R**, so P10-A browser evidence remains valid.
+
+| Verification command | Result |
+|---|---|
+| `npm.cmd run typecheck`, `npm.cmd run build`, `npm.cmd --prefix web run typecheck`, `npm.cmd --prefix web run build` | Passed (2 existing Rollup annotation warnings from Zod) |
+| `node --test --test-concurrency=1` across all 15 `*.test.ts` / `*.integration.ts` files (`tests/` + `evals/`) on disposable loopback PG `55439` | **149 passed, 0 failed, 2 skipped** (opt-in live Gemini smokes) |
+| `npm.cmd audit --json`, `--omit=dev`, `web` audit total and prod | 0 vulnerabilities across all four |
+| `git diff --exit-code d7c20ff4357b43ab484792981d91d424386b0794 -- prisma evals data` | Unchanged |
+| `git diff --check` and scoped diff credential scan | Clean (0 matches) |
+
+## P10-A live order tracking (SSE)
+
+Started from synchronized `main` at `d7c20ff4357b43ab484792981d91d424386b0794` on `feat/live-order-tracking`. All database checks used a fresh disposable loopback PostgreSQL 18 cluster (`127.0.0.1:55439`). Hosted Neon was never accessed.
+
+| Verification command | Result |
+|---|---|
+| `npm.cmd run typecheck` | Passed |
+| `npm.cmd run build` | Passed (Prisma generate + `tsc -p tsconfig.build.json`) |
+| `npm.cmd --prefix web run typecheck` | Passed |
+| `npm.cmd --prefix web run build` | Passed (2 existing Rollup annotation warnings from Zod) |
+| `npm.cmd test` | 36 passed, 0 failed |
+| `node --test tests/frontend.test.ts tests/order-events.test.ts` | 10 passed, 0 failed (4 existing + 6 new order-SSE tests) |
+| `node --test tests/order-events.integration.ts` (`TEST_DATABASE_URL` on loopback `55439`) | 6 passed, 0 failed |
+| `node --test tests/postgres.integration.ts tests/mcp.integration.ts tests/genie.integration.ts tests/chat.integration.ts` | 86 passed, 0 failed, 2 skipped (opt-in live Gemini smokes) |
+
+End-to-end browser verification ran against the compiled backend (`127.0.0.1:3100`) and Vite preview (`127.0.0.1:4173`) using isolated disposable database `twiggy_p10a_browser`:
+- Signed up synthetic account `p10a-owner@example.test`, added `Gulab Jamun` from `Biryani Express 31` via Explore, reviewed order in Basket, confirmed preview in chat.
+- Observed `OrderTrackingCard` order `f844240d-4ba5-49d2-aa77-c7ca19162141` display `Live` and `Simulated` badges and automatically progress `PLACED` -> `ACCEPTED` -> `PREPARING` with zero manual refreshes and zero page reloads.
+- Switched to `Orders` view, confirmed consistent state, cancelled while `PREPARING`, and verified immediate transition to `CANCELLED` with `Live` badge and `Cancel order` button removed.
+- Checked responsive layouts on `1440x900` (webview pane width `862.4px`), `390x844`, and `320x700` with zero horizontal overflow and zero browser console errors.
+- Signed out, signed up `p10a-other@example.test`, looked up `f844240d-4ba5-49d2-aa77-c7ca19162141`, and verified HTTP 404 (`No owned order was found with that ID.`).
+
+Note: public HTTPS reverse-proxy verification (buffering, idle timeouts, TLS) and hosted Neon deployment remain pending and were not run locally. No full live Gemini benchmark was run.
+
 ## P9-R independent preference memory review
 
 `git fetch origin` confirmed that HEAD, `origin/main` and their merge base were all `1217d4d`. The review continued on the uncommitted `feat/preference-memory` branch.

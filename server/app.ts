@@ -12,6 +12,7 @@ import { getMenu, searchRestaurants } from './commerce/catalogue.ts';
 import { placeOrder, previewOrder } from './commerce/checkout.ts';
 import { systemClock, type Clock } from './commerce/lifecycle.ts';
 import { cancelOrder, trackOrder } from './commerce/orders.ts';
+import { createOrderEvents, type OrderEventsOptions } from './commerce/order-events.ts';
 import type { Config } from './config.ts';
 import { ApiError, errorHandler } from './errors.ts';
 import { createChatApi } from './genie/chat.ts';
@@ -33,9 +34,11 @@ function limitRequests(limit: number) {
 }
 
 export function createApp(db: PrismaClient, config: Config, log = console.info, clock: Clock = systemClock,
-  genieOptions: Parameters<typeof createGenie>[2] = {}) {
+  genieOptions: Parameters<typeof createGenie>[2] = {}, orderEventsOptions: OrderEventsOptions = {}) {
   const app = express();
   const auth = createAuth(db, config);
+  const orderEvents = createOrderEvents(db, auth, clock, orderEventsOptions);
+  app.locals.closeOrderStreams = orderEvents.closeAll;
 
   app.disable('x-powered-by');
   app.set('trust proxy', config.TRUST_PROXY_HOPS || false);
@@ -170,6 +173,9 @@ export function createApp(db: PrismaClient, config: Config, log = console.info, 
   app.get('/api/orders/:id', async (req, res) => {
     const { id } = await auth.authenticate(req);
     res.json(await trackOrder(db, id, req.params.id, clock));
+  });
+  app.get('/api/orders/:id/events', async (req, res) => {
+    await orderEvents.handler(req, res, config.APP_ORIGIN);
   });
   app.post('/api/orders/:id/cancel', protectAuthenticatedWrite, async (req, res) => {
     const { id } = await auth.authenticate(req);

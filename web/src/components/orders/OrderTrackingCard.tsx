@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -5,8 +6,11 @@ import {
   Package,
   RefreshCw,
   Store,
+  WifiOff,
   XCircle,
 } from 'lucide-react';
+import { isTerminalOrderStatus } from '../../../../shared/orders.ts';
+import type { OrderStreamState } from '../../api/order-stream';
 import { Badge, Button } from '../ui';
 import type { OrderDto, OrderStatus } from '../../types/contracts';
 
@@ -56,6 +60,7 @@ function formatTime(iso: string): string {
 
 export interface OrderTrackingCardProps {
   order: OrderDto;
+  liveState?: OrderStreamState;
   refreshing?: boolean;
   cancelBusy?: boolean;
   cancelDisabled?: boolean;
@@ -65,6 +70,7 @@ export interface OrderTrackingCardProps {
 
 export function OrderTrackingCard({
   order,
+  liveState = 'idle',
   refreshing = false,
   cancelBusy = false,
   cancelDisabled = false,
@@ -75,9 +81,22 @@ export function OrderTrackingCard({
   const currentIdx = ACTIVE_STAGES.indexOf(order.status);
   const canCancel = CANCELLABLE_STATUSES.has(order.status) && Boolean(onCancel);
   const isCancelled = order.status === 'CANCELLED';
+  const isTerminal = isTerminalOrderStatus(order.status);
+  const previousStatusRef = useRef<OrderStatus>(order.status);
+  const [announcement, setAnnouncement] = useState('');
+
+  useEffect(() => {
+    if (previousStatusRef.current !== order.status) {
+      previousStatusRef.current = order.status;
+      setAnnouncement(`Order status updated: ${stageLabel(order.status)}.`);
+    }
+  }, [order.status]);
 
   return (
     <section className="order-card" aria-label={`Order ${order.id} status`}>
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </span>
       <div className="order-header">
         <div>
           <h3 className="order-title">{headlineForStatus(order.status)}</h3>
@@ -86,7 +105,25 @@ export function OrderTrackingCard({
             <span>{order.restaurant_name}</span>
           </div>
         </div>
-        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+          {!isTerminal && liveState === 'live' && (
+            <span className="order-live-badge order-live-badge--live" title="Live updates connected">
+              <span className="order-live-dot" aria-hidden="true" />
+              <span>Live</span>
+            </span>
+          )}
+          {!isTerminal && liveState === 'reconnecting' && (
+            <span className="order-live-badge order-live-badge--reconnecting" title="Reconnecting to live updates">
+              <span className="order-live-dot order-live-dot--reconnecting" aria-hidden="true" />
+              <span>Reconnecting…</span>
+            </span>
+          )}
+          {!isTerminal && liveState === 'unavailable' && (
+            <span className="order-live-badge order-live-badge--unavailable" title="Live updates unavailable. Use Refresh status.">
+              <WifiOff size={12} strokeWidth={2.3} aria-hidden="true" />
+              <span>Live paused</span>
+            </span>
+          )}
           <Badge tone={isCancelled ? 'danger' : order.status === 'DELIVERED' ? 'mint' : 'haldi'}>
             <Package size={13} strokeWidth={2.2} aria-hidden="true" />
             <span>{stageLabel(order.status)}</span>

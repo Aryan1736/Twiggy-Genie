@@ -59,8 +59,48 @@ export function createAuth(db: PrismaClient, config: Config) {
     }));
   }
 
+  async function authenticateWithCredential(req: Request): Promise<{
+    user: ReturnType<typeof authenticatedUser>;
+    credential: { kind: 'session' | 'bearer'; digest: string };
+  }> {
+    const authorization = req.get('authorization');
+    if (authorization !== undefined) {
+      const raw = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(authorization)?.[1];
+      if (!raw) throw unauthenticated();
+      const tokenDigest = digest(raw);
+      const user = authenticatedUser(await db.bearerToken.findUnique({
+        where: { digest: tokenDigest, expires_at: { gt: new Date() } }, select: identitySelect
+      }));
+      if (user.kind !== 'evaluation') throw unauthenticated();
+      return { user, credential: { kind: 'bearer', digest: tokenDigest } };
+    }
+    const tokenDigest = sessionDigest(req);
+    const user = authenticatedUser(await db.session.findUnique({
+      where: { digest: tokenDigest, expires_at: { gt: new Date() } }, select: identitySelect
+    }));
+    if (user.kind !== 'account') throw unauthenticated();
+    accountPrincipals.add(user);
+    return { user, credential: { kind: 'session', digest: tokenDigest } };
+  }
+
+  async function isCredentialActive(credential: { kind: 'session' | 'bearer'; digest: string }, userId: string) {
+    const now = new Date();
+    if (credential.kind === 'session') {
+      const row = await db.session.findUnique({
+        where: { digest: credential.digest, expires_at: { gt: now } },
+        select: { user_id: true }
+      });
+      return row?.user_id === userId;
+    }
+    const row = await db.bearerToken.findUnique({
+      where: { digest: credential.digest, expires_at: { gt: now } },
+      select: { user_id: true }
+    });
+    return row?.user_id === userId;
+  }
+
   return {
-    authenticate, authenticateAccount, verifyBearer, cookieName, cookieOptions,
+    authenticate, authenticateAccount, authenticateWithCredential, isCredentialActive, verifyBearer, cookieName, cookieOptions,
     async issueAccountMcp(principal: Awaited<ReturnType<typeof authenticateAccount>>) {
       if (!accountPrincipals.has(principal)) throw unauthenticated();
       const token = createCredential(90);

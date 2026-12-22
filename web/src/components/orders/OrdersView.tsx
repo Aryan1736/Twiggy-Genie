@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { AlertCircle, Package, Search } from 'lucide-react';
 import { ApiClientError, ordersApi } from '../../api/client';
 import { loadOrderHistory, type OrderHistoryPosition } from '../../api/order-history';
+import type { OrderStreamState } from '../../api/order-stream';
 import { Button, Card, Input } from '../ui';
 import { OrderTrackingCard } from './OrderTrackingCard';
 import type { OrderDto } from '../../types/contracts';
@@ -9,6 +10,7 @@ import { formatFriendlyError } from '../../utils/format';
 
 export interface OrdersViewProps {
   knownOrders: OrderDto[];
+  orderStreamStates?: Record<string, OrderStreamState>;
   refreshingOrderId: string | null;
   cancellingOrderId: string | null;
   onOrderLoaded: (order: OrderDto) => void;
@@ -22,6 +24,7 @@ export interface OrdersViewProps {
 
 export function OrdersView({
   knownOrders,
+  orderStreamStates = {},
   refreshingOrderId,
   cancellingOrderId,
   onOrderLoaded,
@@ -164,6 +167,7 @@ export function OrdersView({
             <OrderTrackingCard
               key={order.id}
               order={order}
+              liveState={orderStreamStates[order.id]}
               refreshing={refreshingOrderId === order.id}
               cancelBusy={cancellingOrderId === order.id}
               cancelDisabled={cancelDisabled}
