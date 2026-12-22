@@ -1,6 +1,7 @@
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { ConstraintsStrip } from './ConstraintsStrip';
 import { ChatMessage } from './ChatMessage';
+import type { OrderStreamState } from '../../api/order-stream';
 import { Button } from '../ui';
 import type {
   CartDto,
@@ -23,6 +24,7 @@ export interface ActiveChatViewProps {
   activePreview: PreviewDisplayDto | null;
   recoveryPreviewId?: string;
   knownOrdersById: Record<string, OrderDto>;
+  orderStreamStates?: Record<string, OrderStreamState>;
   refreshingOrderId: string | null;
   cancellingOrderId: string | null;
   hasEarlierTurns?: boolean;
@@ -49,6 +51,7 @@ export function ActiveChatView({
   activePreview,
   recoveryPreviewId,
   knownOrdersById,
+  orderStreamStates = {},
   refreshingOrderId,
   cancellingOrderId,
   hasEarlierTurns = false,
@@ -98,6 +101,7 @@ export function ActiveChatView({
           activePreview={activePreview}
           latestPromptId={latestPromptId}
           knownOrdersById={knownOrdersById}
+          orderStreamStates={orderStreamStates}
           refreshingOrderId={refreshingOrderId}
           cancellingOrderId={cancellingOrderId}
           actionsDisabled={actionsDisabled}

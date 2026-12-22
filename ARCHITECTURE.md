@@ -47,6 +47,16 @@ A high-value first approval consumes step 1 and inserts a distinct step 2 in the
 
 At placement the simulator stores its scheduled timestamps. ACCEPTED falls two seconds after PLACED and PREPARING follows at five seconds. Dispatch and delivery follow using one wall-clock second per simulated minute of preparation and travel, with a minimum of one second per segment. Tracking and cancellation take the same owner lock and append all due intermediate events before returning. A restarted process can materialize the same history from the persisted timestamps. Cancellation is allowed before dispatch and recorded as a terminal event. A repeated cancellation returns the original result. A rejected late cancellation still persists previously due progression. [Prisma transactions](https://www.prisma.io/docs/orm/prisma-client/queries/transactions)
 
+### Live order tracking via SSE
+
+`GET /api/orders/:id/events` (`server/commerce/order-events.ts`) reuses `trackOrderWithSchedule` and the existing per-user PostgreSQL advisory lock inside `withUserWrite`. No second simulator exists, and the unique `(order_id, status)` constraint prevents duplicate persisted `OrderEvent` rows when multiple tabs or clients subscribe concurrently.
+
+- **Scheduling strategy:** Each open stream schedules its next check around `nextTransitionAt` from the persisted timestamps, capped at a bounded 5-second interval (100 ms minimum floor) with a `checking` guard preventing overlapping async checks. Same-process cancellations and advances also trigger an in-process listener so `CANCELLED` pushes immediately. Tradeoff: zero Redis/broker dependency and low DB load while still detecting cross-process cancellations or revoked sessions within 5 seconds.
+- **No long-lived DB transaction:** Connections are acquired only for each brief credential check and `trackOrderWithSchedule` call.
+- **Session & resource safety:** Every check re-verifies that the presented session cookie or evaluation bearer digest is still present and unexpired in PostgreSQL. Per-account streams are capped at 4 (`429 RATE_LIMITED`), global streams at 64 (`503 STREAM_BUSY`), write backpressure at 64 KiB, heartbeats at 10 seconds, and stream lifetime at 2 minutes. All timers and listeners clear on disconnect, terminal state, auth revocation, DB error, or server shutdown (`closeOrderStreams`).
+- **Frontend consistency:** `OrderStreamManager` (`web/src/api/order-stream.ts`) keeps at most one SSE connection per displayed non-terminal order (capped at 3 concurrent streams), skips terminal orders, uses bounded exponential backoff on reconnect, ignores duplicates/stale revisions, and closes immediately on cancellation, delivery, unmount, logout, or account switch. Zero Gemini calls are made for live tracking.
+- **Proxy requirements:** Production proxies must disable response buffering (`X-Accel-Buffering: no`, `Cache-Control: no-store, no-transform`) and allow long-lived HTTP responses up to at least 2 minutes. Public HTTPS proxy verification remains pending.
+
 The backend enforces the stages and accepts the exact checkout snapshot. In P4 the host must use two separate explicit user messages for a high-value order. It must bind each message to the pending user, preview and approval stage, use it once and keep both credentials out of model context.
 
 ## MCP transport and identity

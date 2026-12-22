@@ -33,6 +33,7 @@ function start() {
       process.exit(1);
     }, 65_000).unref();
     // Accepted chat turns may still need the local MCP listener, even after their client disconnects.
+    app.locals.closeOrderStreams();
     await app.locals.drainChat();
     server.close(async error => {
       try {

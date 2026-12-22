@@ -3,6 +3,11 @@ import { AlertCircle, Info, RefreshCw, Sparkles } from 'lucide-react';
 import { chatId } from '../../shared/chat.ts';
 import { genieMessage } from '../../shared/genie.ts';
 import { ApiClientError, authApi, cartApi, genieApi, meApi, ordersApi } from './api/client';
+import {
+  isOrderUpdateNewer,
+  OrderStreamManager,
+  type OrderStreamState,
+} from './api/order-stream';
 import { mergeFrames, streamGenieMessage } from './api/sse';
 import { AuthView } from './components/auth/AuthView';
 import { PreferencesView } from './components/profile/PreferencesView';
@@ -24,7 +29,6 @@ import type {
   DishSuggestionDto,
   GenieMessageRequestDto,
   MeResponseDto,
-  OrderStatus,
   OrderDto,
   PreviewDisplayDto,
   ShoppingConstraintsDto,
@@ -49,9 +53,6 @@ function approvalReference(preview: PreviewDisplayDto | null, phase: CheckoutPha
 }
 
 const RECOVERY_MAX_ATTEMPTS = 5;
-const ORDER_STATUS_RANK: Record<OrderStatus, number> = {
-  PLACED: 0, ACCEPTED: 1, PREPARING: 2, OUT_FOR_DELIVERY: 3, DELIVERED: 4, CANCELLED: 4,
-};
 
 function pendingStorageKey(userId: string) {
   return `twiggy-pending-turn:${userId}`;
@@ -114,6 +115,7 @@ export function App() {
   const [profileBusy, setProfileBusy] = useState(false);
   const [restaurantNames, setRestaurantNames] = useState<Record<string, string>>({});
   const [knownOrdersById, setKnownOrdersById] = useState<Record<string, OrderDto>>({});
+  const [orderStreamStates, setOrderStreamStates] = useState<Record<string, OrderStreamState>>({});
   const [refreshingOrderId, setRefreshingOrderId] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
 
@@ -134,6 +136,7 @@ export function App() {
   const profileBusyRef = useRef(false);
   const restoredPending = useRef<PendingSubmission | null>(null);
   const authChannel = useRef<BroadcastChannel | null>(null);
+  const orderStreamRef = useRef<OrderStreamManager | null>(null);
   const historyRequest = useRef<AbortController | null>(null);
   const listRequest = useRef<AbortController | null>(null);
   const cartRequest = useRef<AbortController | null>(null);
@@ -149,6 +152,7 @@ export function App() {
 
   const resetUserScopedState = useCallback((expiredMessage?: string, clearPending = false) => {
     sessionRef.current.abort();
+    orderStreamRef.current?.reset();
     if (clearPending) writePendingSubmission(userIdRef.current, null);
     pendingRef.current = null;
     restoredPending.current = null;
@@ -178,6 +182,7 @@ export function App() {
     setCart(createEmptyCart());
     setRestaurantNames({});
     setKnownOrdersById({});
+    setOrderStreamStates({});
     setRefreshingOrderId(null);
     setCancellingOrderId(null);
     setComposerText('');
@@ -207,18 +212,54 @@ export function App() {
 
   const rememberOrders = useCallback((orders: OrderDto[]) => {
     if (orders.length === 0) return;
+    for (const order of orders) {
+      orderStreamRef.current?.notifyOrder(order);
+    }
     setKnownOrdersById((previous) => {
+      let changed = false;
       const next = { ...previous };
       for (const order of orders) {
-        const known = next[order.id];
-        if (!known || ORDER_STATUS_RANK[order.status] > ORDER_STATUS_RANK[known.status] ||
-          (order.status === known.status && order.events.length >= known.events.length)) {
+        if (isOrderUpdateNewer(order, next[order.id])) {
           next[order.id] = order;
+          changed = true;
         }
       }
-      return next;
+      return changed ? next : previous;
     });
   }, []);
+
+  useEffect(() => {
+    const manager = new OrderStreamManager({
+      onOrder: (order) => {
+        if (!sessionRef.current.signal.aborted) {
+          rememberOrders([order]);
+        }
+      },
+      onStateChange: (orderId, state) => {
+        if (sessionRef.current.signal.aborted && state !== 'idle') return;
+        setOrderStreamStates((previous) => {
+          if (state === 'idle') {
+            if (!(orderId in previous)) return previous;
+            const next = { ...previous };
+            delete next[orderId];
+            return next;
+          }
+          if (previous[orderId] === state) return previous;
+          return { ...previous, [orderId]: state };
+        });
+      },
+      onAuthExpired: () => {
+        if (!sessionRef.current.signal.aborted) {
+          handleAuthExpired();
+        }
+      },
+    });
+    orderStreamRef.current = manager;
+    return () => {
+      manager.reset();
+      orderStreamRef.current = null;
+    };
+  }, [handleAuthExpired, rememberOrders]);
 
   const harvestTurnMetadata = useCallback((incomingTurns: ChatTurnDto[]) => {
     const foundNames: Record<string, string> = {};
@@ -710,7 +751,12 @@ export function App() {
     setNotice(null);
     try {
       const updated = await ordersApi.get(orderId, signal);
-      if (!signal.aborted) rememberOrders([updated]);
+      if (!signal.aborted) {
+        rememberOrders([updated]);
+        if (orderStreamStates[orderId] === 'unavailable') {
+          orderStreamRef.current?.reconnect(updated);
+        }
+      }
     } catch (err) {
       if (signal.aborted) return;
       if (err instanceof ApiClientError && err.status === 401) {
@@ -818,6 +864,38 @@ export function App() {
       ),
     [knownOrdersById]
   );
+
+  const visibleOrdersForLiveTracking = useMemo(() => {
+    if (authState !== 'signed_in') return [];
+    if (activeSection === 'orders') {
+      return knownOrdersList;
+    }
+    if (activeSection === 'chat') {
+      const byId = new Map<string, OrderDto>();
+      for (const turn of turns) {
+        for (const frame of turn.events) {
+          if (frame.event.type === 'order') {
+            const id = frame.event.order.id;
+            byId.set(id, knownOrdersById[id] ?? frame.event.order);
+          }
+        }
+      }
+      return [...byId.values()].sort(
+        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      );
+    }
+    return [];
+  }, [activeSection, authState, knownOrdersById, knownOrdersList, turns]);
+
+  useEffect(() => {
+    const manager = orderStreamRef.current;
+    if (!manager) return;
+    if (authState !== 'signed_in') {
+      manager.reset();
+      return;
+    }
+    manager.sync(visibleOrdersForLiveTracking);
+  }, [authState, visibleOrdersForLiveTracking]);
 
   if (authState === 'loading') {
     return (
@@ -992,6 +1070,7 @@ export function App() {
                 activePreview={activePreview}
                 recoveryPreviewId={recoveryPreviewId}
                 knownOrdersById={knownOrdersById}
+                orderStreamStates={orderStreamStates}
                 refreshingOrderId={refreshingOrderId}
                 cancellingOrderId={cancellingOrderId}
                 hasEarlierTurns={Boolean(nextBefore)}
@@ -1026,6 +1105,7 @@ export function App() {
             {activeSection === 'orders' && (
               <OrdersView
                 knownOrders={knownOrdersList}
+                orderStreamStates={orderStreamStates}
                 refreshingOrderId={refreshingOrderId}
                 cancellingOrderId={cancellingOrderId}
                 onOrderLoaded={(order) => {

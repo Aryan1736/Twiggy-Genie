@@ -1,5 +1,9 @@
 # Current project status
 
+P10-R independently reviewed `feat/live-order-tracking` at base `d7c20ff`. Fixed the pre-DB concurrent stream-capacity reservation race, guarded `res.write` and socket `error` events inside SSE delivery, wired `tests/order-events.test.ts` into `npm test`, added `npm run test:order-events`, and added regressions for concurrent admission, global limit, eval bearer access, graceful shutdown, `401` handling, retry exhaustion, and healthy lifetime reconnect. All 149 distinct deterministic tests passed in one run across 15 files (2 opt-in live smokes skipped), along with both typechecks, production builds, four zero-vulnerability audits, `prisma`/`evals`/`data` unchanged checks, credential scan, and `git diff --check`. Ready for Aryan's diff review and merge approval. Public HTTPS proxy verification remains pending. [P10-R review](TESTING.md#p10-r-independent-live-order-tracking-review)
+
+P10-A implements stretch goal G3 (real-time order tracking via SSE) on `feat/live-order-tracking` from `d7c20ff`. Added `GET /api/orders/:id/events` backed by the existing lifecycle service, shared `shared/orders.ts` frame schema, session/bearer re-verification, bounded per-account and global limits, and frontend `OrderStreamManager` integrated into `OrderTrackingCard`, `ActiveChatView`, and `OrdersView`. Local verification passed 36 root unit tests, 10 frontend unit tests, 6 order-SSE integration tests, and 86 existing PostgreSQL/MCP/Genie/chat integration tests (2 live Gemini smokes skipped), both typechecks and production builds, plus end-to-end browser verification at 1440×900, 390×844 and 320×700. Ready for Aryan's diff review and merge approval. Public HTTPS proxy verification remains pending. [P10-A verification](TESTING.md#p10-a-live-order-tracking-sse)
+
 P9-R independently reviewed `feat/preference-memory` at base `1217d4d`. The review restored ordinary discovery with empty history, kept already specified courses actionable, and corrected history request parsing with shopping qualifiers. All 134 deterministic tests passed in one run, along with both typechecks, builds, four audits and evidence checks. Ready for Aryan's diff review and merge approval. [P9-R verification](TESTING.md#p9-r-independent-preference-memory-review)
 
 P9-A implements account-scoped preference memory on `feat/preference-memory` from `1217d4d`. Genie uses completed-order dish and cuisine signals to rank current authenticated MCP recommendations in supported requests. All 134 deterministic checks passed across the local suite runs. Aryan's diff review is pending. [P9-A verification](TESTING.md#p9-a-preference-memory)
@@ -36,7 +40,8 @@ PR #3 merged at `19bad020e20ee1cba940ca7d8a3b8685304e6791`, including feature co
 | M6 evals | Final local benchmark reviewed | P8-R passed 33/40 strict cases with zero observed constraint violations. P6-C and P6-E evidence is retained. Mandatory hosted M6 evidence remains pending |
 | Web / G1 | P5-R verified locally | Auth, chat SSE and tool trace, Explore, basket, checkout, and tracking passed in Edge against disposable PostgreSQL. |
 | G2 preference memory | Implemented on feature branch | Deterministic ranking, account isolation, policy precedence and MCP grounding verified locally on disposable PostgreSQL. |
-| G3 and bonuses | Pending | Manual status refresh is available. Live tracking events and bonuses remain pending. |
+| G3 live order tracking | Implemented on feature branch | `GET /api/orders/:id/events` SSE, `OrderStreamManager`, unit/integration tests and local browser verification passed. Public HTTPS proxy verification remains pending. |
+| Bonuses (B1–B4) | Pending | Not started. |
 | Deployment | Hosted database verified | P7-A passed against Neon. The application host, public verification and deployment approval are pending |
 
 [Verification record](TESTING.md) · [AI usage](AI_LOG.md)

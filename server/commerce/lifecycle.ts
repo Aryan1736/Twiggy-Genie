@@ -30,3 +30,16 @@ export function dueEvents(order: Schedule, now: Date): Event[] {
   const current = schedule.findIndex(event => event.status === order.status);
   return schedule.slice(current + 1).filter(event => event.occurred_at <= now);
 }
+
+export function nextTransitionAt(order: Schedule): Date | null {
+  if (order.status === 'CANCELLED' || order.status === 'DELIVERED') return null;
+  const schedule: Event[] = [
+    { status: 'PLACED', occurred_at: order.created_at },
+    { status: 'ACCEPTED', occurred_at: order.accepted_due_at },
+    { status: 'PREPARING', occurred_at: order.preparing_due_at },
+    { status: 'OUT_FOR_DELIVERY', occurred_at: order.dispatch_due_at },
+    { status: 'DELIVERED', occurred_at: order.estimated_delivery_at }
+  ];
+  const current = schedule.findIndex(event => event.status === order.status);
+  return schedule[current + 1]?.occurred_at ?? null;
+}
