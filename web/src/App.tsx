@@ -1,0 +1,1118 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Info, RefreshCw, Sparkles } from 'lucide-react';
+import { chatId } from '../../shared/chat.ts';
+import { genieMessage } from '../../shared/genie.ts';
+import { ApiClientError, authApi, cartApi, genieApi, meApi, ordersApi } from './api/client';
+import { mergeFrames, streamGenieMessage } from './api/sse';
+import { AuthView } from './components/auth/AuthView';
+import { PreferencesView } from './components/profile/PreferencesView';
+import { ExploreView } from './components/explore/ExploreView';
+import { OrdersView } from './components/orders/OrdersView';
+import { BasketPanel } from './components/basket/BasketPanel';
+import { ActiveChatView } from './components/chat/ActiveChatView';
+import { ChatComposer } from './components/chat/ChatComposer';
+import { WelcomeView } from './components/chat/WelcomeView';
+import { AppHeader } from './components/layout/AppHeader';
+import { MobileDrawer } from './components/layout/MobileDrawer';
+import { Sidebar, type NavSection } from './components/layout/Sidebar';
+import { BrandMark, Button, Card } from './components/ui';
+import type {
+  CartDto,
+  ChatTurnDto,
+  CheckoutPhase,
+  ConversationSummaryDto,
+  DishSuggestionDto,
+  GenieMessageRequestDto,
+  MeResponseDto,
+  OrderStatus,
+  OrderDto,
+  PreviewDisplayDto,
+  ShoppingConstraintsDto,
+} from './types/contracts';
+import {
+  accountInitialFromEmail,
+  createEmptyCart,
+  deriveConversationLabel,
+  formatFriendlyError,
+} from './utils/format';
+
+interface PendingSubmission {
+  conversationId: string;
+  payload: GenieMessageRequestDto;
+}
+
+function approvalReference(preview: PreviewDisplayDto | null, phase: CheckoutPhase, cart: CartDto) {
+  if (!preview || cart.id !== preview.cart.id || cart.version !== preview.cart.version ||
+      !(Date.parse(preview.expires_at) > Date.now()) ||
+      phase !== (preview.approval_step === 2 ? 'AWAITING_SECOND' : 'AWAITING_FIRST')) return;
+  return { preview_id: preview.preview_id, prompt_id: preview.prompt_id, stage: preview.approval_step };
+}
+
+const RECOVERY_MAX_ATTEMPTS = 5;
+const ORDER_STATUS_RANK: Record<OrderStatus, number> = {
+  PLACED: 0, ACCEPTED: 1, PREPARING: 2, OUT_FOR_DELIVERY: 3, DELIVERED: 4, CANCELLED: 4,
+};
+
+function pendingStorageKey(userId: string) {
+  return `twiggy-pending-turn:${userId}`;
+}
+
+function readPendingSubmission(userId: string): PendingSubmission | null {
+  try {
+    const raw = sessionStorage.getItem(pendingStorageKey(userId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingSubmission>;
+    const conversation = chatId.safeParse(parsed?.conversationId);
+    const payload = genieMessage.safeParse(parsed?.payload);
+    if (conversation.success && payload.success) {
+      return { conversationId: conversation.data, payload: payload.data };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function writePendingSubmission(userId: string | null, value: PendingSubmission | null) {
+  if (!userId) return;
+  try {
+    if (value) {
+      sessionStorage.setItem(pendingStorageKey(userId), JSON.stringify(value));
+    } else {
+      sessionStorage.removeItem(pendingStorageKey(userId));
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+export function App() {
+  const [authState, setAuthState] = useState<'loading' | 'signed_out' | 'signed_in'>('loading');
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [me, setMe] = useState<MeResponseDto | null>(null);
+
+  const [activeSection, setActiveSection] = useState<NavSection>('chat');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [basketOpen, setBasketOpen] = useState(false);
+
+  const [conversations, setConversations] = useState<ConversationSummaryDto[]>([]);
+  const [conversationLabels, setConversationLabels] = useState<Record<string, string>>({});
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [conversationsLoading, setConversationsLoading] = useState(false);
+
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [turns, setTurns] = useState<ChatTurnDto[]>([]);
+  const [constraints, setConstraints] = useState<ShoppingConstraintsDto>({});
+  const [checkoutPhase, setCheckoutPhase] = useState<CheckoutPhase>('NONE');
+  const [activePreview, setActivePreview] = useState<PreviewDisplayDto | null>(null);
+  const [recoveryPreviewId, setRecoveryPreviewId] = useState<string | undefined>(undefined);
+  const [nextBefore, setNextBefore] = useState<number | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  const [cart, setCart] = useState<CartDto>(createEmptyCart());
+  const [cartReady, setCartReady] = useState(false);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [restaurantNames, setRestaurantNames] = useState<Record<string, string>>({});
+  const [knownOrdersById, setKnownOrdersById] = useState<Record<string, OrderDto>>({});
+  const [refreshingOrderId, setRefreshingOrderId] = useState<string | null>(null);
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
+
+  const [composerText, setComposerText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [pendingSubmission, setPendingSubmission] = useState<PendingSubmission | null>(null);
+  const [canRetryPending, setCanRetryPending] = useState(false);
+  const [notice, setNotice] = useState<{ tone: 'warn' | 'error' | 'info'; message: string } | null>(null);
+
+  const scrollAreaRef = useRef<HTMLDivElement>(null);
+  const followingLatest = useRef(true);
+  const lastScrolledMessage = useRef<string | undefined>(undefined);
+  const sessionRef = useRef<AbortController>(new AbortController());
+  const activeConvRef = useRef<string | null>(null);
+  const userIdRef = useRef<string | null>(null);
+  const pendingRef = useRef<PendingSubmission | null>(null);
+  const sendingRef = useRef(false);
+  const profileBusyRef = useRef(false);
+  const restoredPending = useRef<PendingSubmission | null>(null);
+  const authChannel = useRef<BroadcastChannel | null>(null);
+  const historyRequest = useRef<AbortController | null>(null);
+  const listRequest = useRef<AbortController | null>(null);
+  const cartRequest = useRef<AbortController | null>(null);
+  const retryAfter = useRef(0);
+
+  const setPendingPersisted = useCallback((value: PendingSubmission | null) => {
+    pendingRef.current = value;
+    setPendingSubmission(value);
+    setCanRetryPending(false);
+    if (!value) retryAfter.current = 0;
+    writePendingSubmission(userIdRef.current, value);
+  }, []);
+
+  const resetUserScopedState = useCallback((expiredMessage?: string, clearPending = false) => {
+    sessionRef.current.abort();
+    if (clearPending) writePendingSubmission(userIdRef.current, null);
+    pendingRef.current = null;
+    restoredPending.current = null;
+    activeConvRef.current = null;
+    sendingRef.current = false;
+    profileBusyRef.current = false;
+    retryAfter.current = 0;
+    setHistoryLoading(false);
+    setConversationsLoading(false);
+    setCartReady(false);
+    setProfileBusy(false);
+    setCanRetryPending(false);
+    userIdRef.current = null;
+    setMe(null);
+    setAuthState('signed_out');
+    setAuthNotice(expiredMessage ?? null);
+    setConversations([]);
+    setConversationLabels({});
+    setNextCursor(null);
+    setActiveConversationId(null);
+    setTurns([]);
+    setConstraints({});
+    setCheckoutPhase('NONE');
+    setActivePreview(null);
+    setRecoveryPreviewId(undefined);
+    setNextBefore(null);
+    setCart(createEmptyCart());
+    setRestaurantNames({});
+    setKnownOrdersById({});
+    setRefreshingOrderId(null);
+    setCancellingOrderId(null);
+    setComposerText('');
+    setSending(false);
+    setPendingSubmission(null);
+    setNotice(null);
+    setActiveSection('chat');
+    setMenuOpen(false);
+    setBasketOpen(false);
+  }, []);
+
+  const handleAuthExpired = useCallback(() => {
+    resetUserScopedState('Your session has expired. Please sign in again.');
+  }, [resetUserScopedState]);
+
+  useEffect(() => {
+    const channel = new BroadcastChannel('twiggy-session-change');
+    authChannel.current = channel;
+    channel.onmessage = () => {
+      if (userIdRef.current) resetUserScopedState('Your session changed in another tab. Please sign in again.');
+    };
+    return () => {
+      channel.close();
+      authChannel.current = null;
+    };
+  }, [resetUserScopedState]);
+
+  const rememberOrders = useCallback((orders: OrderDto[]) => {
+    if (orders.length === 0) return;
+    setKnownOrdersById((previous) => {
+      const next = { ...previous };
+      for (const order of orders) {
+        const known = next[order.id];
+        if (!known || ORDER_STATUS_RANK[order.status] > ORDER_STATUS_RANK[known.status] ||
+          (order.status === known.status && order.events.length >= known.events.length)) {
+          next[order.id] = order;
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const harvestTurnMetadata = useCallback((incomingTurns: ChatTurnDto[]) => {
+    const foundNames: Record<string, string> = {};
+    const foundOrders: OrderDto[] = [];
+    for (const turn of incomingTurns) {
+      for (const frame of turn.events) {
+        if (frame.event.type === 'suggestions') {
+          for (const dish of frame.event.dishes) {
+            foundNames[dish.restaurant_id] = dish.restaurant_name;
+          }
+        } else if (frame.event.type === 'order') {
+          foundNames[frame.event.order.restaurant_id] = frame.event.order.restaurant_name;
+          foundOrders.push(frame.event.order);
+        }
+      }
+    }
+    if (Object.keys(foundNames).length > 0) {
+      setRestaurantNames((prev) => ({ ...prev, ...foundNames }));
+    }
+    rememberOrders(foundOrders);
+  }, [rememberOrders]);
+
+  const refreshCart = useCallback(async () => {
+    const session = sessionRef.current;
+    cartRequest.current?.abort();
+    const request = new AbortController();
+    cartRequest.current = request;
+    const signal = AbortSignal.any([session.signal, request.signal, AbortSignal.timeout(10_000)]);
+    try {
+      const latest = await cartApi.get(signal);
+      if (signal.aborted) return;
+      setCart(latest);
+      setCartReady(true);
+      return latest;
+    } catch (err) {
+      if (session.signal.aborted || request.signal.aborted) return;
+      setCartReady(false);
+      if (err instanceof ApiClientError && err.status === 401) handleAuthExpired();
+    }
+  }, [handleAuthExpired]);
+
+  const loadConversations = useCallback(
+    async (cursor?: string) => {
+      listRequest.current?.abort();
+      const request = new AbortController();
+      listRequest.current = request;
+      const signal = AbortSignal.any([sessionRef.current.signal, request.signal]);
+      setConversationsLoading(true);
+      try {
+        const result = await genieApi.listConversations({ limit: 12, cursor },
+          AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+        if (signal.aborted) return;
+        setConversations((prev) => {
+          if (!cursor) return result.conversations;
+          const byId = new Map(prev.map((c) => [c.id, c]));
+          for (const item of result.conversations) byId.set(item.id, item);
+          return [...byId.values()];
+        });
+        setNextCursor(result.next_cursor);
+        return result.conversations;
+      } catch (err) {
+        if (signal.aborted) return;
+        if (err instanceof ApiClientError && err.status === 401) {
+          handleAuthExpired();
+          return [];
+        }
+        setNotice({
+          tone: 'error',
+          message:
+            err instanceof ApiClientError
+              ? formatFriendlyError(err.code, err.message)
+              : 'Could not load conversations.',
+        });
+        return [];
+      } finally {
+        if (!signal.aborted) setConversationsLoading(false);
+      }
+    },
+    [handleAuthExpired]
+  );
+
+  const loadConversation = useCallback(
+    async (id: string, before?: number) => {
+      if (activeConvRef.current !== id) return;
+      historyRequest.current?.abort();
+      const request = new AbortController();
+      historyRequest.current = request;
+      const signal = AbortSignal.any([sessionRef.current.signal, request.signal]);
+      setHistoryLoading(true);
+      try {
+        const history = await genieApi.getConversation(id, { limit: 20, before },
+          AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+        if (signal.aborted || activeConvRef.current !== id) return;
+
+        if (before === undefined) {
+          setConstraints(history.constraints);
+          setCheckoutPhase(history.phase);
+          setActivePreview(history.preview);
+          setRecoveryPreviewId(history.recovery_preview_id);
+        }
+        setNextBefore(history.next_before);
+        harvestTurnMetadata(history.turns);
+
+        if (history.turns.length > 0) {
+          const firstMsg = history.turns[0]?.message;
+          setConversationLabels((prev) =>
+            prev[id] && history.next_before ? prev : { ...prev, [id]: deriveConversationLabel(firstMsg, history.updated_at) }
+          );
+        }
+
+        setTurns((prev) => {
+          if (!before) return history.turns;
+          const byMsgId = new Map<string, ChatTurnDto>();
+          for (const t of [...history.turns, ...prev]) {
+            byMsgId.set(t.message_id, t);
+          }
+          return [...byMsgId.values()].sort((a, b) => a.sequence - b.sequence);
+        });
+      } catch (err) {
+        if (signal.aborted || activeConvRef.current !== id) return;
+        if (!before) setActivePreview(null);
+        if (err instanceof ApiClientError && err.status === 401) {
+          handleAuthExpired();
+          return;
+        }
+        setNotice({
+          tone: 'error',
+          message:
+            err instanceof ApiClientError
+              ? formatFriendlyError(err.code, err.message)
+              : 'Could not load conversation history.',
+        });
+      } finally {
+        if (!signal.aborted && activeConvRef.current === id) setHistoryLoading(false);
+      }
+    },
+    [handleAuthExpired, harvestTurnMetadata]
+  );
+
+  const bootstrapSession = useCallback(async () => {
+    sessionRef.current.abort();
+    const session = new AbortController();
+    sessionRef.current = session;
+    setAuthState('loading');
+    try {
+      const meData = await meApi.get(session.signal);
+      if (session.signal.aborted) return;
+      userIdRef.current = meData.id;
+      try {
+        for (const key of Object.keys(sessionStorage)) {
+          if (key.startsWith('twiggy-ui-meta:')) sessionStorage.removeItem(key);
+        }
+      } catch {
+        // Storage may be unavailable in this browser.
+      }
+      const savedPending = readPendingSubmission(meData.id);
+      restoredPending.current = savedPending;
+      setPendingPersisted(savedPending);
+      setMe(meData);
+      setAuthNotice(null);
+      setAuthState('signed_in');
+      if (savedPending) {
+        activeConvRef.current = savedPending.conversationId;
+        setActiveConversationId(savedPending.conversationId);
+        void loadConversation(savedPending.conversationId);
+      }
+      void refreshCart();
+      void loadConversations();
+    } catch (err) {
+      if (session.signal.aborted) return;
+      if (err instanceof ApiClientError && err.status === 401) {
+        resetUserScopedState();
+        return;
+      }
+      resetUserScopedState('Could not reach the backend server. Try signing in again.');
+    }
+  }, [loadConversation, loadConversations, refreshCart, resetUserScopedState, setPendingPersisted]);
+
+  useEffect(() => {
+    void bootstrapSession();
+    const session = sessionRef.current;
+    return () => session.abort();
+  }, [bootstrapSession]);
+
+  useEffect(() => {
+    const refreshOnReturn = async () => {
+      if (document.visibilityState !== 'visible' || !userIdRef.current || sendingRef.current || profileBusyRef.current) return;
+      const signal = sessionRef.current.signal;
+      try {
+        const current = await meApi.get(AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+        if (signal.aborted || sendingRef.current || profileBusyRef.current) return;
+        if (current.id !== userIdRef.current) {
+          resetUserScopedState('Your session changed in another tab. Please sign in again.');
+          return;
+        }
+        setMe((previous) => JSON.stringify(previous?.profile) === JSON.stringify(current.profile) ? previous : current);
+        const id = activeConvRef.current;
+        await Promise.all([refreshCart(), id ? loadConversation(id) : undefined]);
+      } catch (error) {
+        if (!signal.aborted && error instanceof ApiClientError && error.status === 401) handleAuthExpired();
+      }
+    };
+    document.addEventListener('visibilitychange', refreshOnReturn);
+    return () => document.removeEventListener('visibilitychange', refreshOnReturn);
+  }, [handleAuthExpired, loadConversation, refreshCart, resetUserScopedState]);
+
+  const latestTurn = turns.at(-1);
+  useLayoutEffect(() => {
+    const messageId = latestTurn?.message_id;
+    if (activeSection !== 'chat' || !messageId) return;
+    if (lastScrolledMessage.current !== messageId) followingLatest.current = true;
+    lastScrolledMessage.current = messageId;
+    const node = scrollAreaRef.current;
+    if (node && followingLatest.current) {
+      node.scrollTop = node.scrollHeight;
+    }
+  }, [activeSection, latestTurn]);
+
+  const recoverTurnReceipt = useCallback(async (
+    pending: PendingSubmission, signal: AbortSignal, firstDelay = 0,
+  ): Promise<'settled' | 'absent' | 'pending'> => {
+    let delay = firstDelay;
+    const { conversationId, payload } = pending;
+    for (let attempt = 0; attempt < RECOVERY_MAX_ATTEMPTS && !signal.aborted; attempt++) {
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(delay, 5) * 1000));
+      if (signal.aborted) return 'pending';
+      try {
+        const response = await genieApi.getTurn(conversationId, payload.message_id,
+          AbortSignal.any([signal, AbortSignal.timeout(8_000)]));
+        if (signal.aborted) return 'pending';
+        if (response.turn.status === 'settled') {
+          if (activeConvRef.current === conversationId) {
+            setTurns((previous) => [...previous.filter((turn) => turn.message_id !== payload.message_id), {
+              ...response.turn, events: mergeFrames([], response.turn.events),
+            }].sort((a, b) => a.sequence - b.sequence));
+            harvestTurnMetadata([response.turn]);
+          }
+          return 'settled';
+        }
+        delay = response.retryAfterSeconds ?? 2;
+      } catch (err) {
+        if (signal.aborted) return 'pending';
+        if (err instanceof ApiClientError && err.status === 401) {
+          handleAuthExpired();
+          return 'pending';
+        }
+        if (err instanceof ApiClientError && err.status === 404) return 'absent';
+        delay = 2;
+      }
+    }
+    return 'pending';
+  }, [handleAuthExpired, harvestTurnMetadata]);
+
+  const settleSubmission = useCallback(async (conversationId: string, signal: AbortSignal) => {
+    await Promise.all([refreshCart(), loadConversation(conversationId)]);
+    if (signal.aborted) return;
+    setPendingPersisted(null);
+    void loadConversations();
+  }, [loadConversation, loadConversations, refreshCart, setPendingPersisted]);
+
+  const showRecoveryResult = useCallback(async (pending: PendingSubmission, signal: AbortSignal, delay = 0) => {
+    const result = await recoverTurnReceipt(pending, signal, delay);
+    if (signal.aborted) return;
+    if (result === 'settled') {
+      setNotice(null);
+      await settleSubmission(pending.conversationId, signal);
+    } else {
+      setCanRetryPending(result === 'absent');
+    }
+  }, [recoverTurnReceipt, settleSubmission]);
+
+  const submitMessage = useCallback(async (text: string, options?: {
+    action?: GenieMessageRequestDto['action']; reuse?: PendingSubmission;
+  }) => {
+    const trimmed = text.trim();
+    const signal = sessionRef.current.signal;
+    if (!trimmed || !userIdRef.current || signal.aborted || sendingRef.current || profileBusyRef.current ||
+        (pendingRef.current && options?.reuse !== pendingRef.current)) return;
+    if (!options?.reuse && (!cartReady || historyLoading)) return;
+    if (options?.reuse && Date.now() < retryAfter.current) {
+      const seconds = Math.ceil((retryAfter.current - Date.now()) / 1000);
+      setNotice({ tone: 'warn', message: `Please wait ${seconds} seconds before retrying this request.` });
+      return;
+    }
+
+    sendingRef.current = true;
+    setSending(true);
+    setNotice(null);
+    setActiveSection('chat');
+    let pending = options?.reuse;
+
+    try {
+      let conversationId = pending?.conversationId ?? activeConvRef.current;
+      if (!conversationId) {
+        const created = await genieApi.createConversation(AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+        if (signal.aborted) return;
+        conversationId = created.id;
+        setConversations((prev) => [
+          { ...created, phase: 'NONE' }, ...prev.filter((c) => c.id !== created.id),
+        ]);
+      }
+      if (activeConvRef.current !== conversationId) {
+        historyRequest.current?.abort();
+        setHistoryLoading(false);
+        setTurns([]);
+        setConstraints({});
+        setNextBefore(null);
+        setActivePreview(null);
+        setRecoveryPreviewId(undefined);
+        setCheckoutPhase('NONE');
+        activeConvRef.current = conversationId;
+        setActiveConversationId(conversationId);
+      }
+      const targetConvId = conversationId;
+      const approvalText = trimmed.replace(/[.!]$/, '').trim();
+      const typedConsent = !options?.action && /^(?:yes|confirm|place this order|no|reject|do not place the order)$/i.test(approvalText);
+      const reference = typedConsent ? approvalReference(activePreview, checkoutPhase, cart) : undefined;
+      const payload = pending?.payload ?? {
+        message_id: crypto.randomUUID(), text: trimmed, ...(options?.action ? { action: options.action } : {}),
+        ...(reference ? { reply_to: reference } : {}),
+      };
+      pending = { conversationId: targetConvId, payload };
+      setPendingPersisted(pending);
+      setConversationLabels((prev) => prev[targetConvId] ? prev : {
+        ...prev, [targetConvId]: deriveConversationLabel(trimmed, new Date().toISOString()),
+      });
+      setTurns((prev) => prev.some((turn) => turn.message_id === payload.message_id) ? prev : [
+        ...prev, {
+          conversation_id: targetConvId, message_id: payload.message_id,
+          sequence: (prev.at(-1)?.sequence ?? 0) + 1, message: payload.text, status: 'processing', events: [],
+        },
+      ]);
+      if (!payload.action && !options?.reuse) setComposerText('');
+
+      const result = await streamGenieMessage(targetConvId, payload, (frame) => {
+        if (signal.aborted || activeConvRef.current !== targetConvId) return;
+        // Replay is display data. Cart, phase and preview come from current REST snapshots after settlement.
+        setTurns((prev) => prev.map((turn) => turn.message_id === payload.message_id ? {
+          ...turn, status: frame.event.type === 'done' ? 'settled' : 'processing',
+          events: mergeFrames(turn.events, [frame]),
+        } : turn));
+        if (frame.event.type === 'order') rememberOrders([frame.event.order]);
+      }, AbortSignal.any([signal, AbortSignal.timeout(65_000)]));
+      if (signal.aborted) return;
+      if (result.receivedDone) await settleSubmission(targetConvId, signal);
+      else await showRecoveryResult(pending, signal, 1);
+    } catch (err) {
+      if (signal.aborted) return;
+      if (err instanceof ApiClientError && err.status === 401) {
+        handleAuthExpired();
+        return;
+      }
+      if (pending && err instanceof ApiClientError) {
+        if (err.code === 'CHAT_BUSY' || err.status === 429) {
+          retryAfter.current = Date.now() + (err.retryAfterSeconds ?? 2) * 1000;
+        }
+        if (err.status >= 400 && err.status < 500 && ![408, 429].includes(err.status) && err.code !== 'TURN_IN_PROGRESS') {
+          // These JSON responses rejected this submission before producing a receipt.
+          setPendingPersisted(null);
+          await Promise.all([loadConversation(pending.conversationId), refreshCart()]);
+          if (signal.aborted) return;
+        }
+      }
+      if (pendingRef.current && pending) {
+        setNotice({ tone: 'warn', message: 'Checking for the original receipt…' });
+        await showRecoveryResult(pending, signal, err instanceof ApiClientError ? err.retryAfterSeconds ?? 1 : 1);
+        if (!signal.aborted) setNotice(null);
+      } else {
+        setNotice({ tone: 'error', message: err instanceof ApiClientError
+          ? formatFriendlyError(err.code, err.message) : 'Could not start a conversation. Please try again.' });
+      }
+    } finally {
+      if (!signal.aborted) {
+        sendingRef.current = false;
+        setSending(false);
+      }
+    }
+  }, [activePreview, cart, cartReady, checkoutPhase, handleAuthExpired, historyLoading, loadConversation, refreshCart, rememberOrders,
+    setPendingPersisted, settleSubmission, showRecoveryResult]);
+
+  const checkPending = useCallback(async (pending: PendingSubmission) => {
+    const signal = sessionRef.current.signal;
+    if (signal.aborted || sendingRef.current || pending !== pendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    setCanRetryPending(false);
+    if (activeConvRef.current !== pending.conversationId) {
+      setActiveSection('chat');
+      setTurns([]);
+      setConstraints({});
+      setCheckoutPhase('NONE');
+      setActivePreview(null);
+      setRecoveryPreviewId(undefined);
+      setNextBefore(null);
+      activeConvRef.current = pending.conversationId;
+      setActiveConversationId(pending.conversationId);
+      void loadConversation(pending.conversationId);
+    }
+    try {
+      await showRecoveryResult(pending, signal);
+    } finally {
+      if (!signal.aborted) {
+        sendingRef.current = false;
+        setSending(false);
+      }
+    }
+  }, [loadConversation, showRecoveryResult]);
+
+  useEffect(() => {
+    if (pendingSubmission && restoredPending.current === pendingSubmission) {
+      restoredPending.current = null;
+      void checkPending(pendingSubmission);
+    }
+  }, [checkPending, pendingSubmission]);
+
+  const resetConversation = () => {
+    historyRequest.current?.abort();
+    setHistoryLoading(false);
+    setActiveSection('chat');
+    setTurns([]);
+    setConstraints({});
+    setCheckoutPhase('NONE');
+    setActivePreview(null);
+    setRecoveryPreviewId(undefined);
+    setNextBefore(null);
+    setNotice(null);
+    setMenuOpen(false);
+  };
+
+  const handleNewCraving = () => {
+    if (sendingRef.current) return;
+    resetConversation();
+    activeConvRef.current = null;
+    setActiveConversationId(null);
+    void refreshCart();
+  };
+
+  const handleSelectConversation = async (id: string) => {
+    if (sendingRef.current) return;
+    resetConversation();
+    activeConvRef.current = id;
+    setActiveConversationId(id);
+    await Promise.all([loadConversation(id), refreshCart()]);
+  };
+
+  const handleAddSuggestion = (dish: DishSuggestionDto) => {
+    setRestaurantNames((prev) => ({ ...prev, [dish.restaurant_id]: dish.restaurant_name }));
+    void submitMessage(`Add 1 ${dish.name} to my basket.`, {
+      action: {
+        type: 'add',
+        args: {
+          dish_id: dish.id,
+          restaurant_id: dish.restaurant_id,
+          quantity: 1,
+        },
+      },
+    });
+  };
+
+  const handleReviewOrder = () => {
+    if (recoveryPreviewId) return;
+    setBasketOpen(false);
+    void submitMessage('Review my order.', { action: { type: 'preview' } });
+  };
+
+  const handleConfirmPreview = (preview: PreviewDisplayDto) => {
+    submitConsent(preview, 'Confirm.');
+  };
+
+  const submitConsent = (preview: PreviewDisplayDto, text: 'Confirm.' | 'Reject.') => {
+    const reference = approvalReference(activePreview, checkoutPhase, cart);
+    if (!cartReady || reference?.prompt_id !== preview.prompt_id) return;
+    void submitMessage(text, {
+      action: { type: 'consent', ...reference },
+    });
+  };
+
+  const handleRejectPreview = (preview: PreviewDisplayDto) => submitConsent(preview, 'Reject.');
+
+  const handleRecoverPlacement = (previewId: string) => {
+    void submitMessage('Recover my order.', {
+      action: { type: 'recover', preview_id: previewId },
+    });
+  };
+
+  const handleRefreshOrder = async (orderId: string) => {
+    const signal = sessionRef.current.signal;
+    setRefreshingOrderId(orderId);
+    setNotice(null);
+    try {
+      const updated = await ordersApi.get(orderId, signal);
+      if (!signal.aborted) rememberOrders([updated]);
+    } catch (err) {
+      if (signal.aborted) return;
+      if (err instanceof ApiClientError && err.status === 401) {
+        handleAuthExpired();
+        return;
+      }
+      setNotice({ tone: 'error', message: err instanceof ApiClientError
+        ? formatFriendlyError(err.code, err.message) : 'Could not refresh order status.' });
+    } finally {
+      if (!signal.aborted) setRefreshingOrderId((current) => current === orderId ? null : current);
+    }
+  };
+
+  const handleCancelOrder = async (orderId: string) => {
+    if (sendingRef.current || pendingRef.current || profileBusyRef.current || !cartReady) return;
+    const signal = sessionRef.current.signal;
+    setCancellingOrderId(orderId);
+    try {
+      await submitMessage('Cancel order.', { action: { type: 'cancel', args: { order_id: orderId } } });
+      if (!signal.aborted) await handleRefreshOrder(orderId);
+    } finally {
+      if (!signal.aborted) setCancellingOrderId(null);
+    }
+  };
+
+  const handleUpdateQuantity = (dishId: string, quantity: number) => {
+    const name = cart.items.find(({ dish }) => dish.id === dishId)?.dish.name;
+    if (!name) return;
+    setBasketOpen(false);
+    void submitMessage(quantity === 0 ? `Remove ${name} from my basket.` : `Set ${name} quantity to ${quantity}.`, {
+      action: { type: 'edit', args: { action: 'set_quantity', dish_id: dishId, quantity } },
+    });
+  };
+
+  const handleClearBasket = () => {
+    setBasketOpen(false);
+    void submitMessage('Clear my basket.', { action: { type: 'edit', args: { action: 'clear' } } });
+  };
+
+  const handleLogout = async () => {
+    const signal = sessionRef.current.signal;
+    try {
+      await authApi.logout(AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+      if (!signal.aborted) {
+        authChannel.current?.postMessage('changed');
+        resetUserScopedState(undefined, true);
+      }
+    } catch {
+      if (!signal.aborted) setNotice({ tone: 'error', message: 'Could not sign out. Please try again.' });
+    }
+  };
+
+  const viewSession = sessionRef.current;
+  const expireViewSession = useCallback(() => {
+    if (!viewSession.signal.aborted) handleAuthExpired();
+  }, [handleAuthExpired, viewSession]);
+  const rememberHistoryOrders = useCallback((orders: OrderDto[]) => {
+    if (!viewSession.signal.aborted) rememberOrders(orders);
+  }, [rememberOrders, viewSession]);
+
+  const handleSaveProfile = async (patch: Parameters<typeof meApi.updateProfile>[0]) => {
+    if (viewSession.signal.aborted || profileBusyRef.current || pendingRef.current || sendingRef.current) return;
+    const signal = viewSession.signal;
+    profileBusyRef.current = true;
+    setProfileBusy(true);
+    try {
+      const { profile } = await meApi.updateProfile(patch, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+      if (signal.aborted) return;
+      setMe((prev) => (prev ? { ...prev, profile } : prev));
+      setActivePreview(null);
+      const id = activeConvRef.current;
+      await Promise.all([refreshCart(), id ? loadConversation(id) : undefined]);
+    } finally {
+      if (!signal.aborted) {
+        profileBusyRef.current = false;
+        setProfileBusy(false);
+      }
+    }
+  };
+
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+  const closeBasket = useCallback(() => setBasketOpen(false), []);
+  const openMenu = () => { closeBasket(); setMenuOpen(true); };
+  const openBasket = () => { closeMenu(); setBasketOpen(true); };
+  const actionsDisabled = sending || Boolean(pendingSubmission) || historyLoading || profileBusy || !cartReady;
+
+  const cartItemCount = useMemo(
+    () => cart.items.reduce((sum, item) => sum + item.quantity, 0),
+    [cart]
+  );
+
+  const sidebarItems = useMemo(
+    () =>
+      conversations.map((conv) => ({
+        id: conv.id,
+        label: conversationLabels[conv.id] ?? deriveConversationLabel(undefined, conv.updated_at),
+      })),
+    [conversations, conversationLabels]
+  );
+
+  const knownOrdersList = useMemo(
+    () =>
+      Object.values(knownOrdersById).sort(
+        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      ),
+    [knownOrdersById]
+  );
+
+  if (authState === 'loading') {
+    return (
+      <div className="boot-loading" role="status" aria-live="polite">
+        <BrandMark />
+        <p style={{ color: 'var(--color-muted-ink)', fontSize: '15px' }}>
+          Checking your session…
+        </p>
+      </div>
+    );
+  }
+
+  if (authState === 'signed_out' || !me) {
+    return <AuthView initialNotice={authNotice} onAuthenticated={() => {
+      authChannel.current?.postMessage('changed');
+      return bootstrapSession();
+    }} />;
+  }
+
+  const accountInitial = accountInitialFromEmail(me.email);
+
+  const sidebarContent = (showMascot: boolean) => (
+    <Sidebar
+      activeSection={activeSection}
+      activeConversationId={activeConversationId}
+      conversations={sidebarItems}
+      conversationsLoading={conversationsLoading}
+      hasMoreConversations={Boolean(nextCursor)}
+      profile={me.profile}
+      switchingDisabled={sending}
+      showMascot={showMascot}
+      onNewCraving={handleNewCraving}
+      onNavigate={(section) => {
+        setActiveSection(section);
+        setMenuOpen(false);
+        setNotice(null);
+      }}
+      onSelectConversation={(id) => void handleSelectConversation(id)}
+      onLoadMoreConversations={() => {
+        if (nextCursor) void loadConversations(nextCursor);
+      }}
+    />
+  );
+
+  const basketContent = (showRibbon: boolean) => (
+    <BasketPanel
+      cart={cart}
+      savedBudget={me.profile.budget}
+      restaurantName={cart.restaurant_id ? restaurantNames[cart.restaurant_id] : undefined}
+      busy={actionsDisabled}
+      reviewDisabled={Boolean(recoveryPreviewId)}
+      showRibbon={showRibbon}
+      onUpdateQuantity={(dishId, qty) => void handleUpdateQuantity(dishId, qty)}
+      onRemoveItem={(dishId) => handleUpdateQuantity(dishId, 0)}
+      onClearBasket={() => void handleClearBasket()}
+      onReviewOrder={handleReviewOrder}
+      onAskGenie={() => {
+        setBasketOpen(false);
+        setActiveSection('chat');
+      }}
+    />
+  );
+
+  const showingWelcome = activeSection === 'chat' && turns.length === 0 && !historyLoading;
+
+  return (
+    <div className="app-shell">
+      <AppHeader
+        city={me.profile.city}
+        cartItemCount={cartItemCount}
+        accountInitial={accountInitial}
+        switchingDisabled={sending}
+        onOpenMenu={openMenu}
+        onOpenBasket={openBasket}
+        onBrandClick={handleNewCraving}
+        onOpenPreferences={() => setActiveSection('preferences')}
+      />
+
+      <div className="workspace-body">
+        <aside className="sidebar-rail" aria-label="Sidebar navigation">
+          {sidebarContent(true)}
+        </aside>
+
+        <main className="chat-column">
+          {notice && (
+            <div
+              role={notice.tone === 'error' ? 'alert' : 'status'}
+              aria-live="polite"
+              className={`inline-banner ${
+                notice.tone === 'error'
+                  ? 'inline-banner--error'
+                  : 'inline-banner--warn'
+              }`}
+              style={{
+                borderRadius: 0,
+                borderLeft: 'none',
+                borderRight: 'none',
+                borderTop: 'none',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                padding: '8px 16px',
+                flexShrink: 0,
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: '180px' }}>
+                {notice.tone === 'error' ? (
+                  <AlertCircle size={16} strokeWidth={2.2} style={{ flexShrink: 0 }} />
+                ) : (
+                  <Info size={16} strokeWidth={2.2} style={{ flexShrink: 0 }} />
+                )}
+                <span>{notice.message}</span>
+              </span>
+              <span style={{ display: 'inline-flex', gap: '8px' }}>
+                <Button variant="ghost" size="sm" onClick={() => setNotice(null)}>
+                  Dismiss
+                </Button>
+              </span>
+            </div>
+          )}
+
+          {pendingSubmission && (
+            <div className="inline-banner inline-banner--warn" style={{ flexShrink: 0, flexWrap: 'wrap' }}>
+              <span role="status">{sending ? 'Waiting for the current message…' : canRetryPending
+                ? 'The server has no receipt for this message. You can retry the original request.'
+                : 'A message is awaiting a receipt. Check it before sending another.'}</span>
+              <Button variant="haldi" size="sm" disabled={sending} onClick={() => void checkPending(pendingSubmission)}>
+                <RefreshCw size={14} aria-hidden="true" /> Check receipt
+              </Button>
+              {canRetryPending && (
+                <Button variant="secondary" size="sm" disabled={sending}
+                  onClick={() => void submitMessage(pendingSubmission.payload.text, { reuse: pendingSubmission })}>
+                  Retry original request
+                </Button>
+              )}
+            </div>
+          )}
+          {!cartReady && !sending && (
+            <div className="inline-banner inline-banner--warn" style={{ flexShrink: 0, flexWrap: 'wrap' }}>
+              <span role="status">Check your current basket before making changes.</span>
+              <Button variant="secondary" size="sm" onClick={() => void refreshCart()}>Refresh basket</Button>
+            </div>
+          )}
+
+          <div className="chat-scroll-area" ref={scrollAreaRef} onScroll={(event) => {
+            const node = event.currentTarget;
+            followingLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
+          }}>
+            {activeSection === 'chat' && historyLoading && turns.length === 0 && (
+              <div className="chat-inner" aria-label="Loading conversation">
+                <div className="skeleton" style={{ height: '32px', width: '48%' }} />
+                <div className="skeleton" style={{ height: '64px', width: '78%' }} />
+                <div className="skeleton" style={{ height: '64px', width: '62%' }} />
+              </div>
+            )}
+
+            {showingWelcome && (
+              <WelcomeView
+                disabled={actionsDisabled}
+                onSelectPrompt={(prompt) => void submitMessage(prompt)}
+              />
+            )}
+
+            {activeSection === 'chat' && turns.length > 0 && (
+              <ActiveChatView
+                profile={me.profile}
+                constraints={constraints}
+                turns={turns}
+                accountInitial={accountInitial}
+                cart={cart}
+                checkoutPhase={checkoutPhase}
+                activePreview={activePreview}
+                recoveryPreviewId={recoveryPreviewId}
+                knownOrdersById={knownOrdersById}
+                refreshingOrderId={refreshingOrderId}
+                cancellingOrderId={cancellingOrderId}
+                hasEarlierTurns={Boolean(nextBefore)}
+                loadingEarlier={historyLoading}
+                actionsDisabled={actionsDisabled}
+                onLoadEarlier={() => {
+                  if (activeConversationId && nextBefore) {
+                    void loadConversation(activeConversationId, nextBefore);
+                  }
+                }}
+                onEditPreferences={() => setActiveSection('preferences')}
+                onAddSuggestion={handleAddSuggestion}
+                onConfirmPreview={handleConfirmPreview}
+                onRejectPreview={handleRejectPreview}
+                onRequestFreshReview={handleReviewOrder}
+                onRecoverPlacement={handleRecoverPlacement}
+                onRefreshOrder={(id) => void handleRefreshOrder(id)}
+                onCancelOrder={(id) => void handleCancelOrder(id)}
+              />
+            )}
+
+            {activeSection === 'explore' && (
+              <ExploreView
+                profile={me.profile}
+                cartBusy={actionsDisabled}
+                onAddDish={(dish, restaurantName) => handleAddSuggestion({ ...dish, restaurant_name: restaurantName })}
+                onAuthExpired={expireViewSession}
+                onBackToChat={() => setActiveSection('chat')}
+              />
+            )}
+
+            {activeSection === 'orders' && (
+              <OrdersView
+                knownOrders={knownOrdersList}
+                refreshingOrderId={refreshingOrderId}
+                cancellingOrderId={cancellingOrderId}
+                onOrderLoaded={(order) => {
+                  if (!viewSession.signal.aborted) rememberOrders([order]);
+                }}
+                onHistoryOrders={rememberHistoryOrders}
+                cancelDisabled={actionsDisabled}
+                onRefreshOrder={(id) => void handleRefreshOrder(id)}
+                onCancelOrder={(id) => void handleCancelOrder(id)}
+                onBackToChat={() => setActiveSection('chat')}
+                onAuthExpired={expireViewSession}
+              />
+            )}
+
+            {activeSection === 'preferences' && (
+              <PreferencesView
+                email={me.email}
+                profile={me.profile}
+                onSaveProfile={handleSaveProfile}
+                saveDisabled={actionsDisabled}
+                onLogout={handleLogout}
+                onBackToChat={() => setActiveSection('chat')}
+                onAuthExpired={expireViewSession}
+              />
+            )}
+
+            {activeSection === 'about' && (
+              <div className="secondary-panel">
+                <Card variant="shadow">
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <Sparkles size={24} strokeWidth={2.2} />
+                      <h1 style={{ fontSize: '28px', fontWeight: 800 }}>About Twiggy Genie</h1>
+                    </div>
+                    <p style={{ color: 'var(--color-muted-ink)' }}>
+                      Twiggy Genie connects your natural-language food requests to real backend
+                      discovery, cart validation, MCP tool execution, explicit checkout consent,
+                      and simulated order tracking. No real payments or deliveries occur.
+                    </p>
+                    <p style={{ fontSize: '14px', color: 'var(--color-muted-ink)' }}>
+                      Allergen exclusions rely on catalogue labels only and cannot guarantee
+                      absence of cross-contact. Mascot provenance is recorded in{' '}
+                      <span className="mono">web/public/assets/PROVENANCE.md</span>.
+                    </p>
+                    <div>
+                      <Button variant="primary" onClick={() => setActiveSection('chat')}>
+                        Back to Ask Genie
+                      </Button>
+                    </div>
+                  </div>
+                </Card>
+              </div>
+            )}
+          </div>
+
+          {activeSection === 'chat' && (
+            <div className="composer-dock">
+              <ChatComposer
+                value={composerText}
+                disabled={actionsDisabled}
+                placeholder={sending ? 'Genie is working on your request…' : 'Ask Genie anything…'}
+                onChange={setComposerText}
+                onSubmit={() => void submitMessage(composerText)}
+              />
+            </div>
+          )}
+        </main>
+
+        <aside className="basket-rail" aria-label="Your basket">
+          {basketContent(true)}
+        </aside>
+      </div>
+
+      <MobileDrawer open={menuOpen} side="left" title="Menu" onClose={closeMenu}>
+        {sidebarContent(false)}
+      </MobileDrawer>
+
+      <MobileDrawer
+        open={basketOpen}
+        side="right"
+        title="Your Basket"
+        onClose={closeBasket}
+      >
+        {basketContent(false)}
+      </MobileDrawer>
+    </div>
+  );
+}
+
+export default App;

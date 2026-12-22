@@ -77,6 +77,24 @@ function checkWindow(confirmation: { created_at: Date, expires_at: Date }, now: 
   if (now < confirmation.created_at) throw stalePreview();
 }
 
+export function isCurrentCheckoutPreview(db: PrismaClient, userId: string, credential: string, clock: Clock) {
+  return withUserWrite(db, userId, async tx => {
+    const confirmation = await tx.checkoutConfirmation.findUnique({
+      where: { digest: digest(credential), user_id: userId }
+    });
+    if (!confirmation || confirmation.consumed_at) return false;
+    try {
+      checkWindow(confirmation, clock());
+      const catalogue = await lockCatalogue(db, tx, userId);
+      const checkout = await validateCheckout(tx, await readCartState(tx, userId), catalogue);
+      return checkout.cartVersion === confirmation.cart_version && checkout.snapshot === confirmation.snapshot;
+    } catch (error) {
+      if (error instanceof ApiError) return false;
+      throw error;
+    }
+  });
+}
+
 export function previewOrder(db: PrismaClient, userId: string, input: unknown, clock: Clock = systemClock) {
   previewInput.parse(input);
   return withUserWrite(db, userId, async tx => {

@@ -403,6 +403,31 @@ test('high-value prompt stages, rejection, expiry and stale cart remain authorit
   assert.equal(await orderCount(a), 1);
 });
 
+test('current history hides stale checkout prompts after profile and REST cart edits', async () => {
+  const a = await account({ city: 'Mumbai' });
+  const { id, preview: first } = await prepare(a, large);
+  const second = bodyEvent(await submit(a, id, reply(first)), 'high_value_approval').preview;
+  async function history() {
+    const response = await a.send(`${base}/${id}?limit=20`);
+    assert.equal(response.status, 200);
+    return conversationHistory.parse(await response.json());
+  }
+  assert.equal((await history()).preview?.prompt_id, second.prompt_id);
+  assert.equal((await a.send('/api/me/profile', { diet: 'eggetarian' }, { method: 'PATCH' })).status, 200);
+  const afterProfileEdit = await history();
+  assert.equal(afterProfileEdit.phase, 'INVALIDATED');
+  assert.equal(afterProfileEdit.preview, null);
+  assert(afterProfileEdit.turns.some(turn => turn.events.some(frame => frame.event.type === 'high_value_approval')));
+  assertError(await submit(a, id, reply(second)), 'PREVIEW_STALE');
+
+  await submit(a, id, message('Review my order.', { type: 'preview' }));
+  assert.equal((await history()).phase, 'AWAITING_FIRST');
+  assert.equal((await a.send(`/api/cart/items/${large.dish_id}`, { quantity: 9 }, { method: 'PATCH' })).status, 200);
+  assert.equal((await history()).phase, 'INVALIDATED');
+  assert.equal((await history()).preview, null);
+  assert.equal(await orderCount(a), 0);
+});
+
 test('lost final and first-stage MCP responses keep persisted checkout recovery semantics over HTTP', async () => {
   const a = await account();
   const { id, preview } = await prepare(a);

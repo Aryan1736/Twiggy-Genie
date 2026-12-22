@@ -1,0 +1,64 @@
+/* Genie Street Design Tokens — exact approved palette & scales (DESIGN.md v1.0) */
+:root {
+  /* Core approved palette */
+  --color-cream: #FFF6E5;
+  --color-orange: #FF6326;
+  --color-brand-ink: #C24013;
+  --color-haldi: #FFD447;
+  --color-mint: #BDE8A1;
+  --color-ink: #24201C;
+  --color-rice: #FFFDFA;
+
+  /* Proposed supporting tokens */
+  --color-peach: #FFE0B9;
+  --color-line: #D4C5AD;
+  --color-muted-ink: #695747;
+  --color-pale-yellow: #FFF0B9;
+  --color-pale-mint: #EBF7E1;
+  --color-pale-peach: #FFF0DC;
+  --color-danger: #A52626;
+  --color-danger-bg: #FDEAEA;
+  --color-success-ink: #275E32;
+
+  /* Typography */
+  --font-display: 'Bricolage Grotesque', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-body: 'DM Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Spacing (4px grid) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* Radii */
+  --radius-sm: 8px;
+  --radius-btn: 12px;
+  --radius-card: 14px;
+  --radius-composer: 20px;
+  --radius-pill: 999px;
+
+  /* Borders & hard shadows */
+  --border-bold: 2px solid var(--color-ink);
+  --border-subtle: 1px solid var(--color-line);
+  --shadow-hard: 0 4px 0 var(--color-ink);
+  --shadow-hard-sm: 0 2px 0 var(--color-ink);
+  --shadow-hard-hover: 0 5px 0 var(--color-ink);
+  --shadow-hard-active: 0 1px 0 var(--color-ink);
+
+  /* Layout dimensions */
+  --header-height: 72px;
+  --sidebar-width: 248px;
+  --basket-width: 340px;
+
+  /* Z-index layers */
+  --z-sticky: 10;
+  --z-header: 20;
+  --z-drawer-backdrop: 40;
+  --z-drawer: 50;
+}

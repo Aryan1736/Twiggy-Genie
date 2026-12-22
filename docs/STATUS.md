@@ -1,6 +1,8 @@
 # Current project status
 
-P4-M verification passed typecheck and build. All 60 compiled files matched the P4-R build, so the 104 deterministic tests and live Gemini HTTP smoke remain the runtime evidence. Aryan accepted the documented direct-Neon limitation for Git integration. The Genie migration and hosted smoke remain pending. P5 frontend is next after the P4 merge. Public deployment and M6 remain pending.
+P5 frontend implementation and release verification are complete on `feat/genie-frontend`, based on the P4 merge at `4f42f21`. P5-M passed root and web typechecking, both production builds, and Git whitespace checks. All 66 compiled files matched the P5-R artifacts, preserving the evidence from 109 deterministic tests, production-bundle browser verification, six sampled axe checks, and both dependency audits. Aryan authorized Git integration after the release checks. Hosted verification remains pending. P6 starts with the original intent evaluations. [P5-R verification](TESTING.md#p5-r-independent-frontend-review)
+
+P4-M verification passed typecheck and build. All 60 compiled files matched the P4-R build, preserving its 104 deterministic tests and live Gemini HTTP smoke evidence. Aryan accepted the documented direct-Neon limitation for Git integration. The hosted Genie migration, hosted smoke, public deployment, and M6 remain pending.
 
 P1 merged through PR #1 at `18f7c58`. P2 commerce and checkout merged through PR #2 at `00572886cbc8cc849fe4df53fe21c1831e238809` with feature commit `a802569d2648a3ac276457d21c8408d09853d29c`. P2-M passed typechecking, the production build and 22 unit/starter tests. All 38 compiled files matched the P2-R build. The 33 isolated PostgreSQL tests, compiled HTTP smoke and Neon schema and catalogue verification remain P2-R evidence.
 
@@ -16,7 +18,8 @@ PR #3 merged at `19bad020e20ee1cba940ca7d8a3b8685304e6791`, including feature co
 | M4 Genie | P4-C HTTP and live smoke verified locally | Flash-Lite used authenticated MCP through the chat SSE endpoint. Owner-scoped history and reconnect recovery passed on disposable PostgreSQL. |
 | M5 guardrails | Backend and trusted host verified locally | Prompt-bound consent, model proposal checks, stale snapshots and cross-account isolation. Synthetic live smoke verified conditional and two-stage approval behavior |
 | M6 evals | Pending | 40/40 supplied profiles passed token compatibility on disposable PostgreSQL. Agent/MCP intent evaluation is pending |
-| Web / G1–G3 / bonus | Pending | Frontend starts after P4 merges. |
+| Web / G1 | P5-R verified locally | Auth, chat SSE and tool trace, Explore, basket, checkout, and tracking passed in Edge against disposable PostgreSQL. |
+| G2/G3 and bonuses | Pending | Preferences and manual status refresh are implemented. Preference memory, live tracking events, and bonuses remain pending. |
 | Deployment | Database configured | The application host, public verification and deployment approval are pending |
 
 [Verification record](TESTING.md) · [AI usage](AI_LOG.md)
@@ -25,7 +28,7 @@ P1-M reran typechecking, the production build, and all 16 unit and starter tests
 
 ## Branch policy
 
-Use one active major feature branch and one working tree. Finish implementation, review and owner-approved merge before starting another major feature. P4-A through P4-M share `feat/genie-agent`. Aryan approves commits, pushes, pull requests and merges. [Operating workflow](WORKFLOW.md)
+Use one active major feature branch and one working tree. Finish implementation, review and owner-approved merge before starting another major feature. P5-A through P5-R share `feat/genie-frontend`. Aryan approves commits, pushes, pull requests and merges. [Operating workflow](WORKFLOW.md)
 
 Aryan accepts the documented high-value response-loss recovery and the need to regenerate outstanding pre-review previews. The temporary HTTP 409 signup disclosure remains accepted for P1 and must be reviewed before public deployment.
 
