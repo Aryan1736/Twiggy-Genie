@@ -15,6 +15,8 @@ import type {
   RestaurantSearchResponseDto,
 } from '../types/contracts.ts';
 import { chatTurn, conversationHistory } from '../../../shared/chat.ts';
+import { genieContextResponse } from '../../../shared/context.ts';
+import type { GenieContextDto } from '../types/contracts.ts';
 
 export const CSRF_HEADER = 'X-Twiggy-CSRF';
 export const CSRF_VALUE = '1';
@@ -142,6 +144,9 @@ export const cartApi = {
 };
 
 export const genieApi = {
+  async getContext(signal?: AbortSignal): Promise<GenieContextDto> {
+    return genieContextResponse.parse(await request<unknown>('/api/genie/context', { signal }));
+  },
   createConversation(signal?: AbortSignal) {
     return request<ConversationCreatedDto>('/api/genie/conversations', {
       method: 'POST',

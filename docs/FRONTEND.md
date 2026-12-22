@@ -99,3 +99,9 @@ PreviewDisplay contains public preview_id/prompt_id/approval_step, cart, address
 - **Group-scoped menu:** Uses `GET /api/groups/:id/menu` so cross-city participants can browse the group restaurant under their own diet and allergen exclusions.
 - **Live sync:** `GroupStreamManager` (`web/src/api/group-stream.ts`) opens one SSE stream per active group workspace, coalesces burst refreshes, resets retry budget on healthy 2-minute lifetime rollovers, and closes on group switch, logout, account switch, `401`, `403`, or `404`.
 - **Checkout:** Host-only preview (`POST /api/groups/:id/preview`), in-memory confirmation credentials only, separate deliberate clicks for stage 1 and stage 2 above `₹2,000`, and conservative `PREVIEW_USED` / uncertain-response recovery.
+
+## Contextual welcome (P14-A)
+- **Files:** `web/src/components/chat/WelcomeView.tsx`, `web/src/api/client.ts` (`genieApi.getContext`), `web/src/types/contracts.ts`, `web/src/App.tsx`, `web/src/styles/components.css`.
+- **Behavior:** Loads `GET /api/genie/context` on authenticated bootstrap, profile city change, and stale welcome return (> 10 min). Ignores stale responses and clears state on logout. No continuous polling.
+- **Presentation:** Compact Genie Street greeting, saved city, optional weather badge (`24°C · Rainy`), and visible `Open-Meteo · CC BY 4.0` attribution link shown **only** when `weather_status === 'available'`. Hides weather and attribution completely when disabled or unavailable with no error banners or fake temperatures.
+- **Interaction:** Contextual quick-craving cards submit via the normal chat flow only on explicit click (never auto-submits, adds to cart, or places orders).

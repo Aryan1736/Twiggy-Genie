@@ -132,6 +132,10 @@ The host applies existing discovery policy in one authenticated MCP search. It r
 
 The host derives signals on demand from the existing order and catalogue tables. There is no separate stored preference profile. Signals contain no inferred dietary or allergy restrictions and stay in the host. The existing bounded conversation transcript may include the redacted recommendation text shown in chat. Personalization can change which eligible dishes appear and their order. It makes no cart or order changes.
 
+### Time and weather-aware context (P14-A)
+
+A small deterministic context engine (`shared/context.ts`, `server/context/time.ts`, `server/context/weather.ts`, `server/context/recommendations.ts`) resolves `Asia/Kolkata` meal periods with an injectable clock and fetches optional current city-level weather from Open-Meteo (`WEATHER_ENABLED`, default `false`). Weather requests use fixed HTTPS endpoints, allowlisted 6-city coordinates, 2.5s `AbortController` timeout, 16 KiB body cap, `redirect: 'error'`, Zod validation, freshness checks, 15-minute bounded cache, in-flight deduplication, and 60-second failure cooldown. Contextual chat turns run at most one authenticated MCP `search_restaurants` call (`limit: 20`), distinguish user-stated from provider-observed weather, respect P8-A explicit course-request ordering, and degrade gracefully to time-only suggestions when weather is unavailable. [Context documentation](docs/CONTEXT.md)
+
 ### Chat transport and durable recovery
 
 Express attaches an SSE observer to the existing Genie service after the owner-scoped turn claim. The observer can publish real tool starts, tool results and provider usage as they happen. The authoritative cart, preview, order and final assistant text are sent from the settled receipt. Public schemas wrap each event with a stable ID, conversation and message UUIDs, and its event index. Tool summaries derive from allowlisted request fields and validated MCP results. Text comes from completed steps and does not stream individual model tokens.

@@ -154,6 +154,7 @@ Use the normal-account session cookie and same-origin `fetch`. Both POST routes 
 
 | Request | Response |
 |---|---|
+| `GET /api/genie/context` | Returns `200 {city,timezone,meal_period,meal_label,greeting,weather_status,weather,attribution,prompts,generated_at}` (`Cache-Control: no-store`). Uses saved supported city coordinates only; never exposes exact coordinates, private profile fields, raw provider payloads, internal errors, or credentials. |
 | `POST /api/genie/conversations` with `{}` | `201 {id,updated_at}` |
 | `GET /api/genie/conversations?limit=12&cursor=…` | `200 {conversations:[{id,updated_at,phase}],next_cursor}`, newest update first. Pass the cursor back unchanged. Refresh the first page when an update moves a conversation. |
 | `GET /api/genie/conversations/:id?limit=20&before=…` | `200 {id,updated_at,phase,preview,recovery_preview_id?,clarification,constraints,turns,next_before}`. The latest page comes first, and its turns are in ascending sequence. Pass `next_before` to load and prepend earlier turns. |

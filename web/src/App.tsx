@@ -28,6 +28,7 @@ import type {
   CheckoutPhase,
   ConversationSummaryDto,
   DishSuggestionDto,
+  GenieContextDto,
   GenieMessageRequestDto,
   MeResponseDto,
   OrderDto,
@@ -125,6 +126,7 @@ export function App() {
 
   const [cart, setCart] = useState<CartDto>(createEmptyCart());
   const [cartReady, setCartReady] = useState(false);
+  const [genieContext, setGenieContext] = useState<GenieContextDto | null>(null);
   const [profileBusy, setProfileBusy] = useState(false);
   const [restaurantNames, setRestaurantNames] = useState<Record<string, string>>({});
   const [knownOrdersById, setKnownOrdersById] = useState<Record<string, OrderDto>>({});
@@ -162,6 +164,10 @@ export function App() {
   const historyRequest = useRef<AbortController | null>(null);
   const listRequest = useRef<AbortController | null>(null);
   const cartRequest = useRef<AbortController | null>(null);
+  const contextRequest = useRef<AbortController | null>(null);
+  const contextSeqRef = useRef(0);
+  const contextFetchedAt = useRef(0);
+  const contextCityRef = useRef<string | null>(null);
   const retryAfter = useRef(0);
 
   const setPendingPersisted = useCallback((value: PendingSubmission | null) => {
@@ -204,6 +210,11 @@ export function App() {
     setRecoveryPreviewId(undefined);
     setNextBefore(null);
     setCart(createEmptyCart());
+    setGenieContext(null);
+    contextSeqRef.current++;
+    contextRequest.current?.abort();
+    contextFetchedAt.current = 0;
+    contextCityRef.current = null;
     setRestaurantNames({});
     setKnownOrdersById({});
     setOrderStreamStates({});
@@ -326,6 +337,29 @@ export function App() {
       if (session.signal.aborted || request.signal.aborted) return;
       setCartReady(false);
       if (err instanceof ApiClientError && err.status === 401) handleAuthExpired();
+    }
+  }, [handleAuthExpired]);
+
+  const refreshContext = useCallback(async (expectedCity?: string) => {
+    const session = sessionRef.current;
+    const activeUserId = userIdRef.current;
+    if (!activeUserId || session.signal.aborted) return;
+    contextRequest.current?.abort();
+    const request = new AbortController();
+    contextRequest.current = request;
+    const seq = ++contextSeqRef.current;
+    const signal = AbortSignal.any([session.signal, request.signal, AbortSignal.timeout(6_000)]);
+    try {
+      const next = await genieApi.getContext(signal);
+      if (signal.aborted || userIdRef.current !== activeUserId || seq !== contextSeqRef.current) return;
+      if (expectedCity && next.city !== expectedCity) return;
+      setGenieContext(next);
+      contextFetchedAt.current = Date.now();
+      contextCityRef.current = next.city;
+    } catch (err) {
+      if (session.signal.aborted || request.signal.aborted || seq !== contextSeqRef.current) return;
+      if (err instanceof ApiClientError && err.status === 401) handleAuthExpired();
+      // Optional weather/context failures must never block normal Genie usage.
     }
   }, [handleAuthExpired]);
 
@@ -464,6 +498,7 @@ export function App() {
       }
       void refreshCart();
       void loadConversations();
+      void refreshContext(meData.profile.city);
     } catch (err) {
       if (session.signal.aborted) return;
       if (err instanceof ApiClientError && err.status === 401) {
@@ -472,7 +507,7 @@ export function App() {
       }
       resetUserScopedState('Could not reach the backend server. Try signing in again.');
     }
-  }, [loadConversation, loadConversations, refreshCart, resetUserScopedState, setPendingPersisted]);
+  }, [loadConversation, loadConversations, refreshCart, refreshContext, resetUserScopedState, setPendingPersisted]);
 
   useEffect(() => {
     void bootstrapSession();
@@ -868,7 +903,12 @@ export function App() {
       setMe((prev) => (prev ? { ...prev, profile } : prev));
       setActivePreview(null);
       const id = activeConvRef.current;
-      await Promise.all([refreshCart(), id ? loadConversation(id) : undefined]);
+      const cityChanged = profile.city !== contextCityRef.current;
+      await Promise.all([
+        refreshCart(),
+        id ? loadConversation(id) : undefined,
+        cityChanged ? refreshContext(profile.city) : undefined,
+      ]);
     } finally {
       if (!signal.aborted) {
         profileBusyRef.current = false;
@@ -961,6 +1001,16 @@ export function App() {
     manager.sync(visibleOrdersForLiveTracking);
   }, [authState, visibleOrdersForLiveTracking]);
 
+  const showingWelcome = activeSection === 'chat' && turns.length === 0 && !historyLoading;
+
+  useEffect(() => {
+    if (authState !== 'signed_in' || !showingWelcome || !me) return;
+    const stale = Date.now() - contextFetchedAt.current > 10 * 60 * 1000;
+    if (contextCityRef.current !== me.profile.city || stale) {
+      void refreshContext(me.profile.city);
+    }
+  }, [authState, me, refreshContext, showingWelcome]);
+
   if (authState === 'loading') {
     return (
       <div className="boot-loading" role="status" aria-live="polite">
@@ -1022,8 +1072,6 @@ export function App() {
       }}
     />
   );
-
-  const showingWelcome = activeSection === 'chat' && turns.length === 0 && !historyLoading;
 
   return (
     <div className="app-shell">
@@ -1119,6 +1167,7 @@ export function App() {
             {showingWelcome && (
               <WelcomeView
                 disabled={actionsDisabled}
+                context={genieContext}
                 onSelectPrompt={(prompt) => void submitMessage(prompt)}
               />
             )}

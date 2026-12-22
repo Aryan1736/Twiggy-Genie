@@ -1,6 +1,44 @@
 # Verification and eval plan
 Use a disposable test database for integration tests. Run the starter audit, demo and tests with the original ignored data. Record commands, environment, commit and results.
 
+## P14-R independent contextual recommendation review
+
+Independently reviewed `feat/contextual-recommendations` against `origin/main` (`20aa2602bb950d5d8c2e104afadfbba48099ce0e`, ancestor PR #13 `23a41a59a3aed6d94512711461fdff3566cb6568`). Used a fresh disposable PostgreSQL 18.3 cluster (`127.0.0.1:55439`) with zero hosted Neon access and zero live Gemini calls.
+
+- **Confirmed findings & fixes:**
+  1. **Medium — Snow WMO codes misclassified as `RAINY`** (`server/context/weather.ts`, `classifyWeather`): Separated snow codes (`71–77`, `85–86`) from rain/drizzle/shower/thunderstorm codes (`51–57`, `61–67`, `80–82`, `95–99`) so snow without liquid rain falls through to temperature (`COOL` / `NEUTRAL`).
+  2. **Medium — Body-read abort race & strict `content-length`** (`server/context/weather.ts`, `readBoundedJson`): Passed `controller.signal` into `readBoundedJson`, rejected invalid/negative/oversized `content-length`, and raced `reader.read()` with abort so slow/hung response bodies time out cleanly.
+  3. **Medium — Stale weather observation display & request race guard** (`web/src/components/chat/WelcomeView.tsx`, `web/src/App.tsx`): Added render-time 2-hour freshness guard (hides weather & attribution if a tab stays open past observation freshness) and monotonic `contextSeqRef` sequence guard alongside `AbortController`.
+  4. **Low — Empty-match wording** (`server/context/recommendations.ts`, `contextualIntroText`): Changed fallback wording to `"in the available results"` to match bounded MCP discovery semantics.
+
+| Verification command | Result |
+|---|---|
+| **Single clean 25-file deterministic suite** (`--test-concurrency=1`, fresh disposable PG 18 on `55439`) | **209 passed, 0 failed, 0 cancelled, 2 skipped** (opt-in live Gemini smokes; `duration_ms 265203.9354`). |
+| `npm run typecheck`, `npm run build`, `npm --prefix web run typecheck`, `npm --prefix web run build` | Passed (`0` errors; 2 existing Zod Rollup annotation warnings). |
+| `prisma migrate deploy`, `prisma migrate status`, `prisma migrate diff --exit-code` | 7/7 migrations applied and current; `DRIFT_EXIT=0`. |
+| `npm run db:seed` & `npm run db:verify-seed` & `npm run audit:data` | `120` restaurants, `3,000` dishes, `40` intents verified. |
+| All 4 dependency audits (`npm audit`, `--omit=dev`, `web` variants) | `0` vulnerabilities across all four. |
+| Independent Edge browser verification (`.local/p14-r-evidence/`) | **PASS**: `staleCityRaceGuarded: true`, `staleObservationHidden: true`, `accountSwitchIsolated: true`, 0 horizontal overflow across `1440×900`/`768×900`/`390×844`/`320×700`, 0 page errors, 5 screenshots. |
+| Migration (7), historical eval evidence (6), and dataset (6) SHA-256 hashes + `git diff --check` | All byte-for-byte unchanged; whitespace clean. |
+
+## P14-A time and weather-aware contextual recommendations
+
+Implemented on `feat/contextual-recommendations` from synchronized `main` (`20aa2602bb950d5d8c2e104afadfbba48099ce0e`, ancestor PR #13 `23a41a59a3aed6d94512711461fdff3566cb6568`). Used a fresh disposable PostgreSQL 18.3 cluster on `127.0.0.1:55439` without accessing hosted Neon or modifying `.env.local`.
+
+- **Verified defects caught & fixed:**
+  1. `server/genie/service.ts`: `contextualRequest` initially preempted P8-A `simpleCourseRequest` for `"Suggest a vegetarian dinner without dairy under ₹340."`, breaking `evals/harness.test.ts` test 8 MCP ordering. Fixed so explicit `simpleCourseRequest` keeps its exact P8-A path unless weather/`right now` context is requested.
+  2. `web/src/App.tsx`: New context-refresh `useEffect` was placed after early auth-state `return`s (React error `#310`). Moved above early returns and verified in real Edge.
+  3. `server/genie/language.ts`: Added `kya\b` to `contextualRequest` recommendation check so `"Abhi kya khaun?"` routes correctly.
+  4. `server/context/weather.ts`: Removed `timer.unref()` on the active request timeout timer so short mock timeout tests keep the event loop alive cleanly until `clearTimeout`.
+
+| Verification command | Result |
+|---|---|
+| `npm run typecheck`, `npm run build`, `npm --prefix web run typecheck`, `npm --prefix web run build` | Passed (`0` errors; 2 existing Zod Rollup annotation warnings) |
+| Full 25-file deterministic suite (`--test-concurrency=1`, disposable PG 18 on `55439`) | Initial run: **207 passed, 1 failed (`evals/harness.test.ts` test 8), 2 skipped** (opt-in live smokes). Post-fix targeted rerun (`evals/harness.test.ts` + `tests/context.integration.ts`): **9/9 passed** → **208 distinct deterministic tests passed, 0 failed, 2 skipped**. |
+| Bounded live Open-Meteo smoke (`Bengaluru`, public city coords only) | **PASS**: `20.1°C`, `apparent_temperature_c: 20.5`, `precipitation_mm: 0`, `weather_code: 0`, `is_day: false`, `condition: NEUTRAL`, `observed_at: 2026-12-22T17:15:00.000Z`, attribution `Open-Meteo` / `CC BY 4.0`. |
+| Edge browser verification (`http://127.0.0.1:4173` → compiled API → disposable PG 18 `55439`) | **PASS**: Signup, `Good evening`, `Mumbai`, `24°C · Rainy`, visible `Open-Meteo` link, zero overflow across `1440×900`/`768×900`/`390×844`/`320×700`, contextual quick action returning 3 real MCP suggestion cards, Explore/Orders/Group orders navigation, city change (`Mumbai → Bengaluru`) context refresh, weather-outage graceful degradation (badge & attribution hidden), logout clearing context, `0` page errors, `0` console errors except expected pre-auth `401`. 6 screenshots in `.local/p14-a-evidence/`. |
+| All 4 dependency audits + `npm run audit:data` + `git diff --check` | `0` vulnerabilities across all four; `120` restaurants / `3,000` dishes / `40` intents; whitespace clean. |
+
 ## P12-R independent Hindi and Hinglish review
 
 Independently reviewed `feat/hinglish-support` against `origin/main` base `d90a8ad15402444877077e718eb2bf76640eddd6` using an isolated disposable PostgreSQL 18.3 cluster (`127.0.0.1:55439`), preserving `.env.local`, supplied data, migrations, historical English benchmark, and P12-A's original 7/8 report.
