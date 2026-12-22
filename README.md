@@ -143,3 +143,12 @@ The P8-R run passed cases 27, 28 and 35 that previously missed available recomme
 P8-R spent 249.889 s pacing Gemini requests. Only the evaluation runtime can suspend the 20-second provider-step and 45-second application-turn budgets during pacing. A separate 57-second wall deadline stays active. The full run completed in one invocation, with one checkpoint per case.
 
 Start with [AGENTS.md](AGENTS.md). See the [workflow](docs/WORKFLOW.md), [architecture](ARCHITECTURE.md), [testing results](docs/TESTING.md) and [AI usage log](docs/AI_LOG.md).
+
+## Voice ordering (browser-native)
+
+The Genie chat composer supports optional browser-native speech input (`SpeechRecognition` / `webkitSpeechRecognition`) and read-aloud speech output (`speechSynthesis` / `SpeechSynthesisUtterance`).
+
+- **Locales:** English (India, `en-IN`) and Hindi (India, `hi-IN`). Mixed-language Hinglish is best-effort and depends on the browser's speech engine.
+- **Safety:** Recognized transcripts populate the editable composer, preserve existing typed text, and **never** auto-submit or authorize cart/checkout actions. A spoken "yes" or "haan" still requires manual review and explicit submission.
+- **Read-aloud:** Settled Genie responses include an explicit Read aloud / Stop button. Optional auto-read is disabled by default. Playback never reads provisional streaming fragments, raw tool traces, JSON, confirmation IDs, tokens, or internal errors.
+- **Privacy & compatibility:** No microphone audio is recorded, stored, or uploaded to Twiggy. Browser speech recognition may send audio to vendor/browser speech services. HTTPS is required outside localhost. Unsupported browsers and denied microphone permissions fall back cleanly to the normal text composer. [Architecture](ARCHITECTURE.md#voice-ordering-browser-native) · [Frontend guide](docs/FRONTEND.md#voice-ordering-bonus-p11-a)

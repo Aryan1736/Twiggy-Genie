@@ -13,7 +13,7 @@
     "build": "prisma generate && tsc -p tsconfig.build.json",
     "start": "node --env-file-if-exists=.env.local dist/server/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/policy.test.ts tests/http.test.ts tests/commerce.test.ts tests/checkout.test.ts tests/genie-language.test.ts tests/genie-provider.test.ts tests/genie-preferences.test.ts tests/order-events.test.ts",
+    "test": "node --test tests/policy.test.ts tests/http.test.ts tests/commerce.test.ts tests/checkout.test.ts tests/genie-language.test.ts tests/genie-provider.test.ts tests/genie-preferences.test.ts tests/order-events.test.ts tests/voice-speech.test.ts",
     "test:integration": "node --env-file-if-exists=.env.local --test tests/postgres.integration.ts",
     "test:order-events": "node --env-file-if-exists=.env.local --test tests/order-events.integration.ts",
     "test:mcp": "node --env-file-if-exists=.env.local --test tests/mcp.integration.ts",

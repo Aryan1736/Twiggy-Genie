@@ -84,3 +84,10 @@ PreviewDisplay contains public preview_id/prompt_id/approval_step, cart, address
 | Order on the way headline while preparing | State copy must match actual server status. Never invent delivery timestamp or driver. |
 | Device chrome and background decorative shapes | App design only; don't render fake device status bar or entire reference images. |
 | User avatar A and sample conversation history | Derive from real session and real owned data; no canned content. |
+
+## Voice ordering bonus (P11-A)
+- **Files:** `web/src/voice/speech.ts` (typed browser API wrappers, feature detection, transcript merging, error mapping, voice selection, safe speech text builder, `SpeechRecognitionController`, `SpeechSynthesisController`, `createVoiceCoordinator`) and `web/src/voice/useVoiceControls.ts` (React lifecycle hook).
+- **Composer integration (`ChatComposer.tsx`):** Mic toggle button (44×44 touch target, idle / starting / listening / processing / unsupported states), compact `en-IN` / `hi-IN` selector, optional `Auto-read` toggle (off by default), inline status/error/privacy messaging, and full keyboard/text fallback.
+- **Message read-aloud (`ChatMessage.tsx`):** Explicit `Read aloud` / `Stop` button on settled responses with speakable content. Provisional streaming frames are never spoken.
+- **Safety boundaries:** Transcripts never auto-submit; manual edits abort active dictation; recognition and synthesis are mutually exclusive; both stop on submission, conversation switch, logout/session expiry, and unmount. No audio is uploaded or stored by Twiggy.
+- **Compatibility:** Recognition and synthesis are detected independently. Browser speech recognition may rely on vendor services and requires HTTPS outside localhost. Hinglish recognition is best-effort via the selected locale.

@@ -1,9 +1,10 @@
-import { AlertCircle, HelpCircle } from 'lucide-react';
+import { AlertCircle, HelpCircle, Square, Volume2 } from 'lucide-react';
 import { Badge, Mascot } from '../ui';
 import { DishSuggestionCard } from './DishSuggestionCard';
 import { PreviewCard } from './PreviewCard';
 import { OrderTrackingCard } from '../orders/OrderTrackingCard';
 import type { OrderStreamState } from '../../api/order-stream';
+import { buildTurnSpeechText } from '../../voice/speech';
 import { buildToolTraceItems, ToolTrace } from './ToolTrace';
 import type {
   CartDto,
@@ -32,6 +33,9 @@ export interface ChatMessageProps {
   onRequestFreshReview?: () => void;
   onRefreshOrder: (orderId: string) => void;
   onCancelOrder: (orderId: string) => void;
+  synthesisSupported?: boolean;
+  speakingKey?: string | null;
+  onToggleSpeak?: (key: string, text: string) => void;
 }
 
 function isPreviewStillActive(
@@ -84,6 +88,9 @@ export function ChatMessage({
   onRequestFreshReview,
   onRefreshOrder,
   onCancelOrder,
+  synthesisSupported = false,
+  speakingKey = null,
+  onToggleSpeak,
 }: ChatMessageProps) {
   const events = turn.events.map((f) => f.event);
   const traceItems = buildToolTraceItems(events);
@@ -93,6 +100,9 @@ export function ChatMessage({
   const previewEvents = events.filter((e) => e.type === 'preview' || e.type === 'high_value_approval');
   const orderEvents = events.filter((e) => e.type === 'order');
   const errorEvents = events.filter((e) => e.type === 'error');
+  const speechText = buildTurnSpeechText(turn, knownOrdersById);
+  const isSpeaking = speakingKey === turn.message_id;
+  const canSpeak = Boolean(synthesisSupported && onToggleSpeak && speechText);
 
   return (
     <div className="chat-thread">
@@ -109,6 +119,27 @@ export function ChatMessage({
           <div className="msg-meta">
             <span className="msg-genie-name">Genie</span>
             {turn.status === 'processing' && <Badge tone="yellow">Working…</Badge>}
+            {canSpeak && speechText && (
+              <button
+                type="button"
+                className={`msg-speak-btn ${isSpeaking ? 'msg-speak-btn--active' : ''}`}
+                aria-pressed={isSpeaking}
+                aria-label={isSpeaking ? 'Stop reading response aloud' : 'Read response aloud'}
+                onClick={() => onToggleSpeak?.(turn.message_id, speechText)}
+              >
+                {isSpeaking ? (
+                  <>
+                    <Square size={11} strokeWidth={2.5} fill="currentColor" aria-hidden="true" />
+                    <span>Stop</span>
+                  </>
+                ) : (
+                  <>
+                    <Volume2 size={13} strokeWidth={2.3} aria-hidden="true" />
+                    <span>Read aloud</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
           <ToolTrace items={traceItems} />
