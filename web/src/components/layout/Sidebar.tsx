@@ -6,12 +6,13 @@ import {
   Package,
   Plus,
   Settings,
+  Users,
 } from 'lucide-react';
 import { Button, Mascot } from '../ui';
 import type { ProfileDto } from '../../types/contracts';
 import { formatAllergen, formatDiet } from '../../utils/format';
 
-export type NavSection = 'chat' | 'explore' | 'orders' | 'preferences' | 'about';
+export type NavSection = 'chat' | 'explore' | 'groups' | 'orders' | 'preferences' | 'about';
 
 export interface SidebarConversationItem {
   id: string;
@@ -79,6 +80,16 @@ export function Sidebar({
         >
           <Compass size={20} strokeWidth={2.1} aria-hidden="true" />
           <span className="nav-item-label">Explore food</span>
+        </button>
+
+        <button
+          type="button"
+          className={`nav-item ${activeSection === 'groups' ? 'nav-item--active' : ''}`}
+          aria-current={activeSection === 'groups' ? 'page' : undefined}
+          onClick={() => onNavigate('groups')}
+        >
+          <Users size={20} strokeWidth={2.1} aria-hidden="true" />
+          <span className="nav-item-label">Group orders</span>
         </button>
 
         <button

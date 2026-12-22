@@ -10,7 +10,7 @@ import { scheduleOrder, systemClock, type Clock } from './lifecycle.ts';
 import { orderDetails, orderSnapshot } from './orders.ts';
 import { withUserWrite } from './user-transaction.ts';
 
-const confirmationTtl = 300;
+export const confirmationTtl = 300;
 
 type CatalogueVersion = { dish_id: string, dish_version: string, restaurant_version: string };
 
@@ -28,6 +28,19 @@ function lockCatalogue(db: PrismaClient, tx: Prisma.TransactionClient, userId: s
     FOR SHARE OF r, d`;
 }
 
+export async function resolveDeliveryAddress(tx: Prisma.TransactionClient, profile: {
+  user_id: string; city: string; address: string | null; coordinate_source: string;
+}) {
+  let address = profile.address?.trim();
+  if (!address) {
+    const user = await tx.user.findUnique({ where: { id: profile.user_id }, select: { kind: true } });
+    if (user?.kind !== 'evaluation') throw new ApiError(422, 'ADDRESS_REQUIRED', 'Save a delivery address before checkout.');
+    const location = profile.coordinate_source === 'provided' ? 'provided location' : 'city point';
+    address = `${profile.city} ${location} (simulated)`;
+  }
+  return address;
+}
+
 async function validateCheckout(
   tx: Prisma.TransactionClient, state: Awaited<ReturnType<typeof readCartState>>, catalogue: CatalogueVersion[]
 ) {
@@ -37,13 +50,7 @@ async function validateCheckout(
     throw new ApiError(422, 'INVALID_INPUT', 'Cart contains an invalid quantity.');
   }
   ensureOrderable(profile, cart.restaurant, cart.items, cart.budget_override);
-  let address = profile.address?.trim();
-  if (!address) {
-    const user = await tx.user.findUnique({ where: { id: profile.user_id }, select: { kind: true } });
-    if (user?.kind !== 'evaluation') throw new ApiError(422, 'ADDRESS_REQUIRED', 'Save a delivery address before checkout.');
-    const location = profile.coordinate_source === 'provided' ? 'provided location' : 'city point';
-    address = `${profile.city} ${location} (simulated)`;
-  }
+  const address = await resolveDeliveryAddress(tx, profile);
 
   const delivery = {
     city: profile.city, address, lat: profile.lat, lng: profile.lng, coordinate_source: profile.coordinate_source
@@ -68,14 +75,16 @@ async function validateCheckout(
   };
 }
 
-function stalePreview() {
+export function stalePreview() {
   return new ApiError(409, 'PREVIEW_STALE', 'Checkout changed. Request a fresh preview.');
 }
 
-function checkWindow(confirmation: { created_at: Date, expires_at: Date }, now: Date) {
+export function checkConfirmationWindow(confirmation: { created_at: Date, expires_at: Date }, now: Date) {
   if (confirmation.expires_at <= now) throw new ApiError(409, 'PREVIEW_EXPIRED', 'Confirmation expired. Request a fresh preview.');
   if (now < confirmation.created_at) throw stalePreview();
 }
+
+const checkWindow = checkConfirmationWindow;
 
 export function isCurrentCheckoutPreview(db: PrismaClient, userId: string, credential: string, clock: Clock) {
   return withUserWrite(db, userId, async tx => {

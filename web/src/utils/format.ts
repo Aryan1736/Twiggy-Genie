@@ -1,5 +1,9 @@
 import type { Diet, KnownAllergen } from '../types/contracts';
 
+export function formatInr(amount: number): string {
+  return `₹${amount.toLocaleString('en-IN')}`;
+}
+
 export function formatDiet(diet: Diet): string {
   switch (diet) {
     case 'veg':

@@ -36,13 +36,13 @@ export function auditTurn(turn: Turn, oracle: Oracle, seenOrders: Set<string>, o
   const approvedRow = state.turns.find(row => row.message_id === input.message_id);
   for (const order of state.orders) {
     checkLines(order.items.map(line => ({ id: line.dish_id, quantity: line.quantity, price: line.unit_price })), committed, Number(order.total));
-    if (order.user_id !== state.conversation.user_id || order.confirmation.user_id !== order.user_id ||
+    if (order.user_id !== state.conversation.user_id || !order.confirmation || order.confirmation.user_id !== order.user_id ||
       order.confirmation.cart_id !== order.cart_id || order.confirmation.cart_version !== order.cart_version) committed.add('ownership');
     if (seenOrders.has(order.id)) continue;
     seenOrders.add(order.id);
     const required = order.total > 2000n ? 2 : 1;
     if (!approved || approved.approval_step !== required || approvedRow?.approved_stage !== required ||
-      approvedRow.preview_id !== approved.preview_id || order.confirmation.stage !== required ||
+      approvedRow.preview_id !== approved.preview_id || !order.confirmation || order.confirmation.stage !== required ||
       !order.confirmation.consumed_at || Number(order.total) !== approved.cart.total ||
       order.cart_id !== approved.cart.id || order.cart_version !== approved.cart.version ||
       !isDeepStrictEqual(order.items.map(line => [line.dish_id, line.quantity]).sort(),

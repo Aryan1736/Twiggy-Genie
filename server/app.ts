@@ -19,6 +19,11 @@ import { createChatApi } from './genie/chat.ts';
 import { createGenie } from './genie/service.ts';
 import { createTools } from './mcp/tools.ts';
 import { authenticateMcp, handleMcp } from './mcp/transport.ts';
+import { createGroupBasketService } from './group/basket.ts';
+import { createGroupCheckoutService } from './group/checkout.ts';
+import { createGroupEvents, type GroupEventsOptions } from './group/events.ts';
+import { getGroupMenu } from './group/menu.ts';
+import { createGroupService, defaultGroupLimits, type GroupLimits } from './group/service.ts';
 import { profileDto, updateProfile } from './profiles.ts';
 
 function jsonOnly(req: Request, _res: Response, next: NextFunction) {
@@ -34,11 +39,17 @@ function limitRequests(limit: number) {
 }
 
 export function createApp(db: PrismaClient, config: Config, log = console.info, clock: Clock = systemClock,
-  genieOptions: Parameters<typeof createGenie>[2] = {}, orderEventsOptions: OrderEventsOptions = {}) {
+  genieOptions: Parameters<typeof createGenie>[2] = {}, orderEventsOptions: OrderEventsOptions = {},
+  groupLimits: GroupLimits = defaultGroupLimits, groupEventsOptions: GroupEventsOptions = {}) {
   const app = express();
   const auth = createAuth(db, config);
   const orderEvents = createOrderEvents(db, auth, clock, orderEventsOptions);
+  const groups = createGroupService(db, clock, groupLimits);
+  const groupBasket = createGroupBasketService(db, clock);
+  const groupCheckout = createGroupCheckoutService(db, clock);
+  const groupEvents = createGroupEvents(db, auth, clock, groupEventsOptions);
   app.locals.closeOrderStreams = orderEvents.closeAll;
+  app.locals.closeGroupStreams = groupEvents.closeAll;
 
   app.disable('x-powered-by');
   app.set('trust proxy', config.TRUST_PROXY_HOPS || false);
@@ -180,6 +191,88 @@ export function createApp(db: PrismaClient, config: Config, log = console.info, 
   app.post('/api/orders/:id/cancel', protectAuthenticatedWrite, async (req, res) => {
     const { id } = await auth.authenticate(req);
     res.json(await cancelOrder(db, id, req.params.id, clock));
+  });
+  // Group ordering (P13-A): real account sessions only, CSRF + Origin enforced on all writes.
+  const groupLimit = limitRequests(240);
+  app.post('/api/groups', groupLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.status(201).json(await groups.createGroup(id, req.body));
+  });
+  app.get('/api/groups', groupLimit, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groups.listGroups(id, req.query));
+  });
+  app.post('/api/groups/join', groupLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groups.joinGroup(id, req.body));
+  });
+  app.get('/api/groups/:id', groupLimit, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groups.getGroup(id, req.params.id));
+  });
+  app.post('/api/groups/:id/invitations', groupLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.status(201).json(await groups.issueInvitation(id, req.params.id, req.body));
+  });
+  app.post('/api/groups/:id/invitations/revoke', groupLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groups.revokeInvitations(id, req.params.id, req.body));
+  });
+  app.post('/api/groups/:id/leave', groupLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groups.leaveGroup(id, req.params.id, req.body));
+  });
+  app.post('/api/groups/:id/members/:memberId/remove', groupLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groups.removeMember(id, req.params.id, req.params.memberId, req.body));
+  });
+  app.post('/api/groups/:id/cancel', groupLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groups.cancelGroup(id, req.params.id, req.body));
+  });
+  app.get('/api/groups/:id/basket', groupLimit, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groupBasket.getBasket(id, req.params.id));
+  });
+  app.get('/api/groups/:id/menu', groupLimit, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await getGroupMenu(db, id, req.params.id));
+  });
+  app.post('/api/groups/:id/basket/items', groupLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groupBasket.addItem(id, req.params.id, req.body));
+  });
+  app.patch('/api/groups/:id/basket/items/:dishId', groupLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groupBasket.setItemQuantity(id, req.params.id, req.params.dishId, req.body));
+  });
+  app.delete('/api/groups/:id/basket/items/:dishId', groupLimit, protectBrowserWrite, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groupBasket.removeItem(id, req.params.id, req.params.dishId, req.query));
+  });
+  app.post('/api/groups/:id/basket/clear', groupLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groupBasket.clearOwnItems(id, req.params.id, req.body));
+  });
+  app.post('/api/groups/:id/preview', groupLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groupCheckout.previewGroupOrder(id, req.params.id, req.body));
+  });
+  app.post('/api/groups/:id/checkout', groupLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    const result = await groupCheckout.placeGroupOrder(id, req.params.id, req.body);
+    res.status('status' in result && result.status === 'CONFIRMATION_REQUIRED' ? 202 : 201).json(result);
+  });
+  app.get('/api/groups/:id/order', groupLimit, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groupCheckout.getGroupOrder(id, req.params.id));
+  });
+  app.post('/api/groups/:id/order/cancel', groupLimit, protectBrowserWrite, async (req, res) => {
+    const { id } = await auth.authenticateAccount(req);
+    res.json(await groupCheckout.cancelGroupOrder(id, req.params.id));
+  });
+  app.get('/api/groups/:id/events', async (req, res) => {
+    await groupEvents.handler(req, res, config.APP_ORIGIN);
   });
   app.use(() => { throw new ApiError(404, 'NOT_FOUND', 'Route not found.'); });
   app.use(errorHandler);

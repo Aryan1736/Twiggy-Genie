@@ -210,3 +210,46 @@ Use type-only imports of `ChatFrame`, `ChatTurn`, `ConversationHistory` and `Con
 The direct adapter implements `GenieProvider.step` with `ai@7.1.16` and `@ai-sdk/google@4.0.147`. `beginTurn` is optional for providers. Gemini uses it to keep function-call metadata in memory within one turn. The adapter retries the same HTTP generation up to twice after transient 429 or 503 responses, within a shared 20-second provider-step cap and 45-second turn cap. It honors server-provided cooldowns and stops on explicit exhausted quota. A timeout or transient unavailability after a completed discovery read can render its authoritative results directly, with usage still recorded. Safe errors include `PROVIDER_AUTH`, `PROVIDER_MODEL`, `PROVIDER_RATE_LIMIT`, `PROVIDER_QUOTA_EXHAUSTED`, `PROVIDER_UNAVAILABLE`, `PROVIDER_TIMEOUT` and `PROVIDER_INVALID_RESPONSE`. A caller can start a new read after a recoverable provider failure. Follow the existing operation receipt and recovery rules for an uncertain write. [Vercel AI SDK Google provider](https://ai-sdk.dev/providers/ai-sdk-providers/google)
 
 Put the Gemini API key in ignored `.env.local` locally or the host's secret environment as `GOOGLE_GENERATIVE_AI_API_KEY`. Set `GENIE_MODEL_ID` to select the model for that environment. [Gemini API key setup](https://aistudio.google.com/docs/api-key)
+
+## Group ordering API (P13-A)
+
+All group routes require an authenticated **account** session cookie (`authenticateAccount`). Evaluation bearer tokens are rejected with `401 UNAUTHENTICATED`. Writes require `X-Twiggy-CSRF: 1` and exact `Origin` when present. All schemas live in `shared/group.ts` and are strict objects.
+
+| Endpoint | Request JSON | Success | Key errors |
+|---|---|---|---|
+| `POST /api/groups` | `{restaurant_id,name?,budget?}` | `201 GroupSnapshot` | `400 INVALID_INPUT`, `404 NOT_FOUND`, `409 CLOSED`, `409 GROUP_LIMIT_REACHED` |
+| `GET /api/groups?limit=20` | — | `200 {groups: GroupSummary[]}` | `400 INVALID_INPUT` |
+| `GET /api/groups/:id` | — | `200 GroupSnapshot` | `400 INVALID_INPUT`, `404 NOT_FOUND` |
+| `POST /api/groups/:id/invitations` | `{}` | `201 {invitation,token}` | `403 FORBIDDEN`, `404 NOT_FOUND`, `409 GROUP_CLOSED` |
+| `POST /api/groups/:id/invitations/revoke` | `{invitation_id?}` | `200 {group_id,revision,revoked_count}` | `403 FORBIDDEN`, `404 NOT_FOUND`, `409 GROUP_CLOSED` |
+| `POST /api/groups/join` | `{token}` | `200 GroupSnapshot` | `400 INVALID_INPUT`, `403 FORBIDDEN` (removed), `404 NOT_FOUND` (invalid/expired/revoked/cancelled), `409 GROUP_FULL` |
+| `POST /api/groups/:id/leave` | `{}` | `200 {group_id,status:"LEFT",revision}` | `404 NOT_FOUND`, `409 HOST_CANNOT_LEAVE`, `409 GROUP_CLOSED` |
+| `POST /api/groups/:id/members/:memberId/remove` | `{}` | `200 GroupSnapshot` | `403 FORBIDDEN`, `404 NOT_FOUND`, `409 GROUP_CLOSED`, `409 INVALID_INPUT` |
+| `POST /api/groups/:id/cancel` | `{}` | `200 GroupSnapshot` | `403 FORBIDDEN`, `404 NOT_FOUND`, `409 GROUP_CLOSED` |
+
+DTOs use explicit privacy allowlists (no email, password hash, address, coordinates, diet, allergens, or tokens outside issuance). Raw invitation tokens are returned once on issuance and shared via URL fragment (`/groups/join#<token>`). [Full architecture and P13-B/C contracts](GROUP_ORDERING.md)
+
+### Group basket API (P13-B)
+
+All basket routes require an authenticated **account** session cookie (`authenticateAccount`). Writes enforce `X-Twiggy-CSRF: 1` and exact `Origin` when present. Schemas live in `shared/group.ts`.
+
+| Endpoint | Request JSON / Query | Success | Key errors |
+|---|---|---|---|
+| `GET /api/groups/:id/basket` | — | `200 GroupBasketSnapshot` | `400 INVALID_INPUT`, `404 NOT_FOUND` |
+| `GET /api/groups/:id/menu` | — | `200 {restaurant,dishes}` (active member, caller diet/allergens, no `OUTSIDE_CITY`) | `400 INVALID_INPUT`, `404 NOT_FOUND` |
+| `POST /api/groups/:id/basket/items` | `{dish_id,quantity,expected_revision?}` | `200 GroupBasketSnapshot` | `409 GROUP_CLOSED`/`REVISION_CONFLICT`/`BASKET_LIMIT_REACHED`/`CLOSED`, `422 MENU_MISMATCH`/`DIET_CONFLICT`/`ALLERGEN_CONFLICT`/`ALLERGEN_UNKNOWN`/`BUDGET_EXCEEDED` |
+| `PATCH /api/groups/:id/basket/items/:dishId` | `{quantity,expected_revision?}` (`0` removes) | `200 GroupBasketSnapshot` | `404 NOT_FOUND`, `409 GROUP_CLOSED`/`REVISION_CONFLICT`, `422` policy/budget |
+| `DELETE /api/groups/:id/basket/items/:dishId` | `?expected_revision=N` (optional) | `200 GroupBasketSnapshot` | `404 NOT_FOUND`, `409 GROUP_CLOSED`/`REVISION_CONFLICT` |
+| `POST /api/groups/:id/basket/clear` | `{expected_revision?}` | `200 GroupBasketSnapshot` | `409 GROUP_CLOSED`/`REVISION_CONFLICT` |
+
+### Group checkout, tracking & SSE API (P13-C)
+
+All routes require an authenticated **account** session cookie (`authenticateAccount`). Writes enforce `X-Twiggy-CSRF: 1` and exact `Origin` when present. Schemas live in `shared/group.ts`.
+
+| Endpoint | Request JSON | Success | Key errors |
+|---|---|---|---|
+| `POST /api/groups/:id/preview` | `{}` | `200 GroupPreviewSnapshot` (host-only, includes `address` & `confirmation_id`) | `403 FORBIDDEN`, `404 NOT_FOUND`, `409 EMPTY_CART`/`CLOSED`/`GROUP_CLOSED`, `422 OUTSIDE_CITY`/`ADDRESS_REQUIRED`/`NEEDS_ATTENTION`/`BUDGET_EXCEEDED` |
+| `POST /api/groups/:id/checkout` | `{confirmation_id}` | `201 GroupOrderSnapshot` (or `202 CONFIRMATION_REQUIRED` for stage 1 > ₹2,000) | `403 FORBIDDEN`, `404 NOT_FOUND`, `409 PREVIEW_USED` (with `details.order_id` on final replay)/`PREVIEW_EXPIRED`/`PREVIEW_STALE`/`GROUP_CLOSED` |
+| `GET /api/groups/:id/order` | — | `200 GroupOrderSnapshot` (`address` omitted for non-host participants) | `404 NOT_FOUND` |
+| `POST /api/groups/:id/order/cancel` | — | `200 GroupOrderSnapshot` (host-only; reuses `cancelOrder`) | `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CANNOT_CANCEL` |
+| `GET /api/groups/:id/events` | — | `200 text/event-stream` (`groupStreamFrame`: `snapshot`/`updated`) | `401 UNAUTHENTICATED`, `403 CSRF_REJECTED`, `404 NOT_FOUND`, `429 RATE_LIMITED`, `503 STREAM_BUSY` |

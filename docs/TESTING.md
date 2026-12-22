@@ -766,3 +766,139 @@ Run supplied intents through actual agent and MCP with deterministic harness use
 
 ## Failure log template
 Case / commit / observed result / expected result / root cause / change / rerun evidence / remaining limitation. At least one genuine failure for walkthrough; do not invent one.
+
+
+## P13-A group ordering foundation
+
+Verified on 22 Dec 2026 on `feat/group-ordering`, branched from synchronized `main` at `02260f67b5d81a9a2bb9e929fa70aeb5fada5848` (PR #12 merged, containing `f98f30700d399a2f576ac11a589404f18e8e70a3`). All database checks ran against a fresh isolated disposable PostgreSQL 18 cluster on `127.0.0.1:55439` (stopped after verification). Hosted Neon was not accessed.
+
+- **New migration:** `20261222130000_group_ordering_foundation` (**pending hosted application**). Adds `GroupOrderStatus`, `GroupMemberRole`, `GroupMemberStatus`, `GroupOrderSession`, `GroupMembership`, and `GroupInvitation` with `RESTRICT`/`CASCADE` FKs, partial unique index enforcing one `HOST` per group, and SQL check constraints for name bounds, revision, budget, expiry, `left_at` consistency, `HOST` always `ACTIVE`, and 64-char `token_digest`.
+- **Migration & seed verification:** `prisma migrate deploy` applied all 5 migrations; `prisma migrate status` reported up to date; `prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code` reported **No difference detected**; `db:seed` and `db:verify-seed` verified `120` restaurants and `3,000` dishes.
+- **Unit tests (`npm test`):** **78 passed, 0 failed, 0 skipped** across 11 files (including new `tests/group.test.ts`).
+- **PostgreSQL integration tests (disposable PG 18):**
+  - `tests/group.integration.ts`: **4 passed, 0 failed** (group creation, host limit, closed/invalid restaurant, auth/CSRF/eval-bearer rejection, digest-only storage, rotation, revocation, privacy allowlist, no raw token in logs/snapshots, voluntary leave + rejoin, host removal blocks rejoin, 12-way concurrent join capacity capping at 10, expiry via clock, cancel-vs-join race, personal cart isolation).
+  - `tests/postgres.integration.ts`: **33 passed, 0 failed**.
+  - `tests/order-events.integration.ts`: **7 passed, 0 failed**.
+  - `tests/mcp.integration.ts`: **15 passed, 0 failed**.
+  - `tests/genie.integration.ts`: **18 passed, 0 failed, 1 skipped** (opt-in live smoke).
+  - `tests/genie-hinglish.integration.ts`: **1 passed, 0 failed**.
+  - `tests/chat.integration.ts`: **20 passed, 0 failed, 1 skipped** (opt-in live smoke).
+- **Builds, typechecks, audits & integrity:** Root & web typechecks passed; root & web production builds passed; `audit:data` passed (120 restaurants, 3,000 dishes, 40 intents); all four `npm audit` checks reported `0` vulnerabilities; prior 4 migrations and `evals/evidence/` matched `main` byte-for-byte; `git diff --check` passed; credential scan found zero matches.
+- **Unrun / deferred:** `tests/frontend.test.ts`, `evals/harness.test.ts`, live Gemini smokes, hosted Neon migration, collaborative basket (P13-B), host checkout & group SSE (P13-C), and group frontend (P13-D).
+
+
+## P13-B collaborative group basket
+
+Verified on 22 Dec 2026 on `feat/group-ordering` (base `02260f67b5d81a9a2bb9e929fa70aeb5fada5848`). All database checks ran on a fresh disposable PostgreSQL 18 cluster on `127.0.0.1:55439` (stopped after verification). Hosted Neon was untouched.
+
+- **New migration:** `20261222140000_group_ordering_basket` (**pending hosted application**), SHA-256 `268D9B77B46F9867A44F813F2FC489AE19E98B668BEA247CA3BDEA4398D9AEEF`.
+- **Prior migration integrity:** All 5 existing migration files (including uncommitted P13-A `5D27BB13171F3854AE26083EB21F0356727812EBCE5508C3AB7983E7E5C5BD01`) verified byte-for-byte unchanged.
+- **Migration & seed verification:** `prisma migrate deploy` applied all 6 migrations; `prisma migrate status` up to date; `prisma migrate diff --exit-code` reported **No difference detected**; `db:seed` and `db:verify-seed` verified `120` restaurants and `3,000` dishes.
+- **Distinct deterministic tests: 193 passed, 0 failed, 2 skipped** (opt-in live Gemini smokes):
+  - `npm test` (11 unit files incl. `tests/group.test.ts`): **80 passed, 0 failed**.
+  - `tests/frontend.test.ts`: **4 passed, 0 failed**.
+  - `tests/group-basket.integration.ts`: **3 passed, 0 failed** (ownership, aggregation, no-op & stale revision, diet/allergen policy, privacy masking, corrective edits, individual & group budgets, concurrent budget race, leave/rejoin/remove cleanup, personal cart isolation).
+  - `tests/group.integration.ts`: **4 passed, 0 failed**.
+  - `tests/postgres.integration.ts`: **33 passed, 0 failed**.
+  - `tests/order-events.integration.ts`: **7 passed, 0 failed**.
+  - `tests/mcp.integration.ts`: **15 passed, 0 failed**.
+  - `tests/genie.integration.ts`: **18 passed, 0 failed, 1 skipped**.
+  - `tests/genie-hinglish.integration.ts`: **1 passed, 0 failed**.
+  - `tests/chat.integration.ts`: **20 passed, 0 failed, 1 skipped**.
+  - `evals/harness.test.ts` (with `TEST_DATABASE_URL`): **8 passed, 0 failed**.
+- **Builds, typechecks, audits & integrity:** Root & web typechecks/builds passed; `audit:data` passed; all 4 `npm audit` checks reported `0` vulnerabilities; `evals/evidence/` matched `main`; `git diff --check` passed; credential scan found zero matches.
+
+
+## P13-C group checkout, tracking and SSE
+
+Verified on 22 Dec 2026 on `feat/group-ordering` (base `02260f67b5d81a9a2bb9e929fa70aeb5fada5848`). All database checks ran on a fresh disposable PostgreSQL 18 cluster on `127.0.0.1:55439` (stopped after verification). Hosted Neon was untouched.
+
+- **New migration:** `20261222150000_group_ordering_checkout` (**pending hosted application**), SHA-256 `E0F75672DB2544A3D31F2D7317C9301DB7590A74C9D7B81E6A6561DB35D96EDB`.
+- **Prior migration integrity:** All 6 existing migration files (incl. P13-A `5D27BB13...` and P13-B `268D9B77...`) verified byte-for-byte unchanged.
+- **Migration & seed verification:** `prisma migrate deploy` applied all 7 migrations; `prisma migrate status` up to date; `prisma migrate diff --exit-code` reported **No difference detected**; `db:seed` and `db:verify-seed` verified `120` restaurants and `3,000` dishes.
+- **Distinct deterministic tests: 197 passed, 0 failed, 2 skipped** (opt-in live Gemini smokes):
+  - `npm test` (11 unit files incl. `tests/group.test.ts`): **81 passed, 0 failed**.
+  - `tests/frontend.test.ts`: **4 passed, 0 failed**.
+  - `tests/group-checkout.integration.ts`: **3 passed, 0 failed** (single-stage <=₹2,000, concurrent final replay recovery, immutable `GroupOrderContribution` UPDATE trigger, host-only cancel, participant address masking, preference memory exclusion, high-value >₹2,000 two-stage approval with aggregate qty `110`, ABA invalidation, authenticated SSE snapshot/update/removal revocation).
+  - `tests/group-basket.integration.ts`: **3 passed, 0 failed**.
+  - `tests/group.integration.ts`: **4 passed, 0 failed**.
+  - `tests/postgres.integration.ts`: **33 passed, 0 failed**.
+  - `tests/order-events.integration.ts`: **7 passed, 0 failed**.
+  - `tests/mcp.integration.ts`: **15 passed, 0 failed**.
+  - `tests/genie.integration.ts`: **18 passed, 0 failed, 1 skipped**.
+  - `tests/genie-hinglish.integration.ts`: **1 passed, 0 failed**.
+  - `tests/chat.integration.ts`: **20 passed, 0 failed, 1 skipped**.
+  - `evals/harness.test.ts` (with `TEST_DATABASE_URL`): **8 passed, 0 failed**.
+- **Builds, typechecks, audits & integrity:** Root & web typechecks/builds passed; `audit:data` passed; all 4 `npm audit` checks reported `0` vulnerabilities; `evals/evidence/` matched `main`; `git diff --check` passed; credential scan found zero matches.
+
+
+## P13-D Genie Street group ordering frontend
+
+Verified on 22 Dec 2026 on `feat/group-ordering` (base `02260f67b5d81a9a2bb9e929fa70aeb5fada5848`). All database checks ran on a fresh disposable PostgreSQL 18 cluster on `127.0.0.1:55439` (stopped after verification). Hosted Neon was untouched.
+
+- **New backend compatibility endpoint:** `GET /api/groups/:id/menu` (`server/group/menu.ts`) — active membership required, caller diet/allergens enforced, `OUTSIDE_CITY` omitted so cross-city participants can browse cleanly. Personal `GET /api/restaurants/:id/menu` and MCP tools unchanged.
+- **Distinct deterministic tests: 200 passed, 0 failed, 2 skipped** (opt-in live Gemini smokes):
+  - `npm test` (12 unit files incl. `tests/group.test.ts` + `tests/group-frontend.test.ts`): **83 passed, 0 failed**.
+  - `tests/frontend.test.ts`: **4 passed, 0 failed**.
+  - `tests/group-basket.integration.ts`: **4 passed, 0 failed** (incl. cross-city `GET /api/groups/:id/menu`).
+  - `tests/group-checkout.integration.ts`: **3 passed, 0 failed**.
+  - `tests/group.integration.ts`: **4 passed, 0 failed**.
+  - `tests/postgres.integration.ts`: **33 passed, 0 failed**.
+  - `tests/order-events.integration.ts`: **7 passed, 0 failed**.
+  - `tests/mcp.integration.ts`: **15 passed, 0 failed**.
+  - `tests/genie.integration.ts`: **18 passed, 0 failed, 1 skipped**.
+  - `tests/genie-hinglish.integration.ts`: **1 passed, 0 failed**.
+  - `tests/chat.integration.ts`: **20 passed, 0 failed, 1 skipped**.
+  - `evals/harness.test.ts` (with `TEST_DATABASE_URL`): **8 passed, 0 failed**.
+- **Builds, typechecks, audits & integrity:** Root & web typechecks/builds passed (`web/dist/assets/index-C8S1sfpt.js`, `index-jVzJ2ecr.css`); `audit:data` passed; all 4 `npm audit` checks reported `0` vulnerabilities; all 7 migration hashes preserved; `evals/evidence/` matched `main`; `git diff --check` passed; credential scan found zero matches.
+- **Pending for P13-R:** Multi-account real-browser E2E (Journeys A–H) and screenshots at `1440×900`, `768×900`, `390×844`, and `320×700`.
+
+
+## P13-R independent group ordering review
+
+Reviewed on 22 Dec 2026 on `feat/group-ordering` (base `02260f67b5d81a9a2bb9e929fa70aeb5fada5848`). All database checks ran on a fresh disposable PostgreSQL 18 cluster on `127.0.0.1:55439` (stopped after verification). Hosted Neon was untouched.
+
+### Confirmed findings & fixes
+
+1. **Medium — Missing `notifyGroupChanged` calls** (`server/group/service.ts` `joinGroup`, `server/group/basket.ts` `setItemQuantity`/`removeItem`/`clearOwnItems`): Added post-commit notifications on actual state changes so connected peers update immediately instead of waiting up to 5 s.
+2. **High — Non-canonical allergen ordering in snapshot hash** (`server/group/checkout.ts`): Sorted `allergens` inside `validateGroupCheckout` digest payload (`[...(m.user.profile?.allergens ?? [])].sort()`).
+3. **High — Stale lazy `order_status` & missing personal-route cancel hook in group SSE** (`server/group/events.ts`): Computed live `order_status` via `dueEvents` (read-only) and subscribed to `onOrderChanged(orderId)` so transitions and personal-route cancellations push immediately.
+4. **High — Same-tick double-click race & stale header revision** (`web/src/components/groups/GroupWorkspace.tsx`): Added synchronous `busyRef` guard across `handleBasketMutation` and `handleConfirmCheckout`, plus immediate header `group.revision` sync on basket updates.
+
+### Verification results
+
+- **Distinct deterministic tests: 201 passed, 0 failed, 2 skipped** (opt-in live Gemini smokes):
+  - `npm test` (12 unit files incl. `group.test.ts` & `group-frontend.test.ts`): **83 passed**.
+  - `tests/frontend.test.ts`: **4 passed**.
+  - `tests/group-checkout.integration.ts`: **4 passed** (incl. new P13-R live `order_status` SSE + personal-route cancel regression).
+  - `tests/group-basket.integration.ts`: **4 passed**.
+  - `tests/group.integration.ts`: **4 passed**.
+  - `tests/postgres.integration.ts`: **33 passed**.
+  - `tests/order-events.integration.ts`: **7 passed**.
+  - `tests/mcp.integration.ts`: **15 passed**.
+  - `tests/genie.integration.ts`: **18 passed, 1 skipped**.
+  - `tests/genie-hinglish.integration.ts`: **1 passed**.
+  - `tests/chat.integration.ts`: **20 passed, 1 skipped**.
+  - `evals/harness.test.ts` (with `TEST_DATABASE_URL`): **8 passed**.
+- **Migrations, builds, audits & integrity:** All 7 migrations applied, status up to date, zero drift, `120` restaurants / `3,000` dishes verified; root & web typechecks/builds passed; `audit:data` passed; all 4 `npm audit` checks reported `0` vulnerabilities; all 7 migration hashes and all 6 `evals/evidence/` hashes preserved byte-for-byte; `git diff --check` clean; secret scan found zero matches.
+- **Unrun browser gap:** `playwright` is not installed in this environment (`playwright_missing`). Real multi-account browser E2E (Journeys A–H) and screenshots at `1440×900`, `768×900`, `390×844`, and `320×700` were not executed.
+
+
+## P13-R2 multi-account browser E2E verification
+
+Verified on 22 Dec 2026 on `feat/group-ordering` (base `02260f67b5d81a9a2bb9e929fa70aeb5fada5848`) using `playwright-core` installed in an isolated temporary directory (zero repository `package.json`/lockfile edits; cleaned up afterward) and installed **Google Chrome** (`C:\Program Files\Google\Chrome\Application\chrome.exe`) against disposable PostgreSQL 18 (`127.0.0.1:55439`, stopped after verification), compiled Express API, and production `web/dist` served same-origin with SPA fallback (`/groups/join` verified HTTP 200).
+
+- **Journeys A–H: 8/8 PASSED** across 3 isolated browser contexts (Host in Bengaluru, Participant in Mumbai cross-city, Stranger):
+  - **Journey A (create & invite):** Group created, invite generated & rotated (previous invalidated), `/groups/join#<token>` fragment stripped promptly, participant signed in & explicitly clicked **Join group**, both saw `Members (2/10)`, stranger received `404`.
+  - **Journey B (live collaborative basket):** Cross-city participant and host added real dishes and observed each other's rows appear **live via SSE without manual refresh**.
+  - **Journey C (normal checkout):** Preview created `0` orders; participant had no checkout controls and no host delivery address; deliberate confirm created exactly `1` order; both saw `PLACED`.
+  - **Journey D (high-value checkout + rapid double-click):** Rapid `dblclick()` on **Confirm stage 1 of 2** dispatched only **1** `/checkout` request and created **0** orders; visually distinct yellow **Stage 2 of 2** box appeared; separate deliberate stage-2 click dispatched request #2 and created exactly **1** order.
+  - **Journey E (stale preview):** Participant modified basket after host previewed; host confirmation was rejected (`409`), `0` orders created.
+  - **Journey F (membership revocation):** Host removed participant while SSE was active; participant lost access and transitioned to revoked state.
+  - **Journey G (tracking & cancellation):** Participant had no cancel button; host cancelled eligible order; both observed `CANCELLED`.
+  - **Journey H (navigation & logout):** Switched Group orders ↔ Ask Genie ↔ Preferences, logged out, reloaded into signed-out state.
+- **Database outcome:** `totalOrders: 2` (1 normal cancelled, 1 high-value placed).
+- **Responsive overflow (`scrollWidth - innerWidth`):** `1440×900: 0`, `768×900: 0`, `390×844: 0`, `320×700: 0`.
+- **Errors:** `0` uncaught `pageErrors`; `5` expected negative-test HTTP status logs (`401` initial anon boot ×2, `409` stale preview, `404` post-removal access, `401` post-logout reload).
+- **Screenshots (ignored `.local/p13r2-evidence/`):** `01-group-landing-desktop.png`, `02-group-create-desktop.png`, `03-workspace-desktop.png`, `04-normal-preview-desktop.png`, `05-placed-order-desktop.png`, `06-high-value-stage2-desktop.png`, `07-workspace-tablet.png`, `08-workspace-mobile-menu.png`, `09-workspace-320.png`, `10-workspace-mobile-basket.png`.
+- **Reused deterministic evidence:** No application source changes were needed; P13-R's **201/201 deterministic tests**, builds, typechecks, and 4 zero-vulnerability audits remain current.
