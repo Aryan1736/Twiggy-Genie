@@ -39,6 +39,8 @@ import {
   deriveConversationLabel,
   formatFriendlyError,
 } from './utils/format';
+import { buildTurnSpeechText } from './voice/speech';
+import { useVoiceControls } from './voice/useVoiceControls';
 
 interface PendingSubmission {
   conversationId: string;
@@ -120,6 +122,15 @@ export function App() {
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
 
   const [composerText, setComposerText] = useState('');
+  const voice = useVoiceControls({
+    onTranscriptChange: setComposerText,
+  });
+  const stopVoiceRef = useRef(voice.stopAll);
+  stopVoiceRef.current = voice.stopAll;
+  const resetSpokenRef = useRef(voice.resetSpokenHistory);
+  resetSpokenRef.current = voice.resetSpokenHistory;
+  const markTurnSeenRef = useRef(voice.markTurnSeen);
+  markTurnSeenRef.current = voice.markTurnSeen;
   const [sending, setSending] = useState(false);
   const [pendingSubmission, setPendingSubmission] = useState<PendingSubmission | null>(null);
   const [canRetryPending, setCanRetryPending] = useState(false);
@@ -153,6 +164,8 @@ export function App() {
   const resetUserScopedState = useCallback((expiredMessage?: string, clearPending = false) => {
     sessionRef.current.abort();
     orderStreamRef.current?.reset();
+    stopVoiceRef.current();
+    resetSpokenRef.current();
     if (clearPending) writePendingSubmission(userIdRef.current, null);
     pendingRef.current = null;
     restoredPending.current = null;
@@ -364,6 +377,11 @@ export function App() {
         harvestTurnMetadata(history.turns);
 
         if (history.turns.length > 0) {
+          for (const histTurn of history.turns) {
+            if (histTurn.status === 'settled') {
+              markTurnSeenRef.current(histTurn.message_id);
+            }
+          }
           const firstMsg = history.turns[0]?.message;
           setConversationLabels((prev) =>
             prev[id] && history.next_before ? prev : { ...prev, [id]: deriveConversationLabel(firstMsg, history.updated_at) }
@@ -546,6 +564,7 @@ export function App() {
     }
 
     sendingRef.current = true;
+    stopVoiceRef.current();
     setSending(true);
     setNotice(null);
     setActiveSection('chat');
@@ -644,6 +663,7 @@ export function App() {
     const signal = sessionRef.current.signal;
     if (signal.aborted || sendingRef.current || pending !== pendingRef.current) return;
     sendingRef.current = true;
+    stopVoiceRef.current();
     setSending(true);
     setCanRetryPending(false);
     if (activeConvRef.current !== pending.conversationId) {
@@ -676,6 +696,8 @@ export function App() {
   }, [checkPending, pendingSubmission]);
 
   const resetConversation = () => {
+    stopVoiceRef.current();
+    resetSpokenRef.current();
     historyRequest.current?.abort();
     setHistoryLoading(false);
     setActiveSection('chat');
@@ -888,6 +910,30 @@ export function App() {
   }, [activeSection, authState, knownOrdersById, knownOrdersList, turns]);
 
   useEffect(() => {
+    if (activeSection !== 'chat') {
+      stopVoiceRef.current();
+    }
+  }, [activeSection]);
+
+  const previousAutoReadRef = useRef(false);
+  useEffect(() => {
+    const justEnabled = voice.synthesis.autoRead && !previousAutoReadRef.current;
+    previousAutoReadRef.current = voice.synthesis.autoRead;
+    if (activeSection !== 'chat' || !voice.synthesis.autoRead || !latestTurn || latestTurn.status !== 'settled') {
+      return;
+    }
+    if (justEnabled) {
+      // Enabling Auto-read only speaks subsequent new responses, never the already-visible turn.
+      markTurnSeenRef.current(latestTurn.message_id);
+      return;
+    }
+    const speechText = buildTurnSpeechText(latestTurn, knownOrdersById);
+    if (speechText) {
+      voice.maybeAutoSpeak(latestTurn.message_id, speechText);
+    }
+  }, [activeSection, knownOrdersById, latestTurn, voice.maybeAutoSpeak, voice.synthesis.autoRead]);
+
+  useEffect(() => {
     const manager = orderStreamRef.current;
     if (!manager) return;
     if (authState !== 'signed_in') {
@@ -1089,6 +1135,9 @@ export function App() {
                 onRecoverPlacement={handleRecoverPlacement}
                 onRefreshOrder={(id) => void handleRefreshOrder(id)}
                 onCancelOrder={(id) => void handleCancelOrder(id)}
+                synthesisSupported={voice.synthesis.supported}
+                speakingKey={voice.synthesis.status === 'speaking' ? voice.synthesis.activeKey : null}
+                onToggleSpeak={voice.toggleSpeak}
               />
             )}
 
@@ -1150,6 +1199,16 @@ export function App() {
                       absence of cross-contact. Mascot provenance is recorded in{' '}
                       <span className="mono">web/public/assets/PROVENANCE.md</span>.
                     </p>
+                    <p style={{ fontSize: '14px', color: 'var(--color-muted-ink)' }}>
+                      <strong>Voice input &amp; read-aloud:</strong> Supports English (India) and
+                      Hindi (India) via browser-native speech APIs. Mixed-language Hinglish is
+                      best-effort and depends on your browser. Speech recognition may process audio
+                      through external browser or vendor services; browser-native does not mean
+                      offline. Twiggy does not record or upload raw audio. Recognized speech enters
+                      the editable composer and never submits automatically—giving you an
+                      opportunity to edit before explicitly sending. HTTPS is required outside
+                      localhost.
+                    </p>
                     <div>
                       <Button variant="primary" onClick={() => setActiveSection('chat')}>
                         Back to Ask Genie
@@ -1163,12 +1222,37 @@ export function App() {
 
           {activeSection === 'chat' && (
             <div className="composer-dock">
+              {voice.synthesis.error && (
+                <div className="composer-voice-error composer-voice-error--dock" role="alert">
+                  <AlertCircle size={14} strokeWidth={2.2} aria-hidden="true" style={{ flexShrink: 0 }} />
+                  <span>{voice.synthesis.error}</span>
+                  <button
+                    type="button"
+                    className="composer-voice-dismiss"
+                    onClick={voice.clearSynthesisError}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
               <ChatComposer
                 value={composerText}
                 disabled={actionsDisabled}
                 placeholder={sending ? 'Genie is working on your request…' : 'Ask Genie anything…'}
                 onChange={setComposerText}
                 onSubmit={() => void submitMessage(composerText)}
+                voice={{
+                  locale: voice.locale,
+                  onLocaleChange: voice.setLocale,
+                  recognition: voice.recognition,
+                  onStartListening: () => voice.startListening(composerText),
+                  onStopListening: voice.stopListening,
+                  onAbortListening: voice.abortListening,
+                  onClearRecognitionError: voice.clearRecognitionError,
+                  synthesisSupported: voice.synthesis.supported,
+                  autoRead: voice.synthesis.autoRead,
+                  onAutoReadChange: voice.setAutoRead,
+                }}
               />
             </div>
           )}

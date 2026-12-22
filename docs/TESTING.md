@@ -1,6 +1,53 @@
 # Verification and eval plan
 Use a disposable test database for integration tests. Run the starter audit, demo and tests with the original ignored data. Record commands, environment, commit and results.
 
+## P11-R independent voice ordering review
+
+Reviewed `feat/voice-ordering` against `origin/main` base `5879d9a439dbdec0df57d18ca129c2963687b6ad`. Recovered local PostgreSQL 18 at `C:\Program Files\PostgreSQL\18\bin` (P11-A only checked `PATH`); ran a fresh disposable loopback cluster on `127.0.0.1:55439` without touching `.env.local` or hosted Neon.
+
+- **Confirmed & fixed defects:**
+  1. **Stalled permission/startup timeout trap (Medium):** `SpeechRecognitionController.start()` previously called `stop()` when `maxDurationMs` elapsed in `starting`, which can hang in `processing` if a browser never emits `onend`. Now calls `abort()` and surfaces a recoverable `start-timeout` error, plus adds a 5-second `processing` safety timer after `stop()`.
+  2. **Synthesis status/cancel ordering race (Medium):** `SpeechSynthesisController.speak()` previously called `cancel()` before incrementing `playbackId` and left `status: 'speaking'` when switching utterances before the new `onstart`. Now advances `playbackId` before `cancel()` and resets `status: 'idle'` until the new `onstart`.
+  3. **Locale change with active session (Medium):** `SpeechRecognitionController.setLocale()` now aborts any active recognition session before updating `locale`.
+  4. **Auto-read toggle on settled history (Low-Medium):** `App.tsx` now marks the currently visible settled turn as seen when `Auto-read` transitions `false → true`, so only subsequent *new* responses play automatically.
+  5. **Navigation cleanup & copy precision (Low):** `App.tsx` stops voice whenever `activeSection !== 'chat'`. Composer/About copy now states that recognized speech stays editable until you press Send and that browser-native recognition does not imply offline processing.
+- **Added 5 deterministic regressions** in `tests/voice-speech.test.ts` (now 20 voice tests): late callbacks after abort/rapid restart, stalled permission timeout, `setLocale` active-session abort, utterance switching + synchronous `cancel` + explicit replay vs duplicate auto-read, and all 8 safety phrases (`yes`, `haan`, `no`, `nahi`, `do not order`, `no peanuts`, `under 300 rupees`, `add two`).
+
+| Verification command | Result |
+|---|---|
+| `npm.cmd run typecheck` & `npm.cmd --prefix web run typecheck` | Passed (`0` errors) |
+| `npm.cmd run build` & `npm.cmd --prefix web run build` | Passed (2 existing Rollup annotation warnings from Zod) |
+| `node --test --test-concurrency=1` across all 16 `*.test.ts` / `*.integration.ts` files (`TEST_DATABASE_URL` on loopback `55439`) | **169 passed, 0 failed, 2 skipped** (opt-in live Gemini smokes; `149` P10-R + `20` voice) |
+| `npm.cmd run audit:data` | Passed (`120` restaurants, `3000` dishes, `40` intents) |
+| `npm.cmd audit --omit=dev`, `npm.cmd audit`, `npm.cmd --prefix web audit --omit=dev`, `npm.cmd --prefix web audit` | 0 vulnerabilities across all four |
+| `git diff --exit-code 5879d9a439dbdec0df57d18ca129c2963687b6ad -- prisma evals data`, `git diff --check`, scoped secret scan | Clean (`0` diffs / `0` whitespace issues / `0` secret matches) |
+
+**Browser E2E verification (`http://127.0.0.1:4173` → API `127.0.0.1:3100` → disposable DB `twiggy_p11r_browser`):**
+- Verified signup & profile persistence (`p11r-voice@example.test`, Bengaluru, veg, peanut exclusion, `12 MG Road, Bengaluru`), mic button, `en-IN`/`hi-IN` selector updating `aria-label`, default-off `Auto-read`, real listening state (`aria-pressed="true"`), manual typing aborting listening, real browser `network` error alert keeping composer usable, `New craving` stopping listening, settled `Read aloud` buttons, full Explore → Basket → Preview → Confirm → Live SSE tracking (`Live` + `Simulated` → `Delivered`), logout (`204`), and reload (`401`).
+- Responsive layouts at `1440×900`, `390×844`, and `320×700`: **0 horizontal overflow**, **0 console errors**.
+- Minor pre-existing observation at `320×700`: right chevron on `"GENIE'S ACTIVITY"` pill slightly clipped (pending P17 UI refinement; outside P11 scope).
+- **Mocked / sandbox limitations:** Webview automation forbids JS injection (`evaluate`/`addInitScript`), so injected `SpeechRecognition` transcripts, `"yes"`/`"haan"` non-auto-submit in browser, mocked `not-allowed`, unsupported-browser deletion, and mocked `speechSynthesis` `onstart`/`Stop` were verified deterministically in `tests/voice-speech.test.ts` rather than in-browser. **Real microphone recognition** and **real audible speech output** are recorded as **pending manual acceptance during P17** (before production submission) and are not covered by mocked speech tests.
+
+## P11-A voice ordering (speech input and output)
+
+Started from synchronized `main` at `5879d9a439dbdec0df57d18ca129c2963687b6ad` (PR #10 merging `37abfb7df5c3679aaba062300f25a9018f23695c`) on `feat/voice-ordering`. Zero hosted Neon access, zero backend/schema changes, zero live Gemini calls.
+
+| Verification command | Result |
+|---|---|
+| `npm.cmd run typecheck` | Passed (`root_typecheck=0`, after fixing 3 mock DTO fixture types in `tests/voice-speech.test.ts`) |
+| `npm.cmd --prefix web run typecheck` | Passed (`web_typecheck=0`) |
+| `npm.cmd run build` | Passed (`root_build=0`) |
+| `npm.cmd --prefix web run build` | Passed (`web_build=0`, 2 existing Rollup annotation warnings from Zod) |
+| `npm.cmd test` (includes `tests/voice-speech.test.ts`) | **59 passed, 0 failed** (44 existing + 15 new voice unit tests) |
+| `npm.cmd run audit:data` | Passed (`120` restaurants, `3000` dishes, `40` intents) |
+| `npm.cmd audit --omit=dev` & `npm.cmd --prefix web audit --omit=dev` | 0 vulnerabilities across both |
+
+**Browser & real-audio limitations:**
+- **Real microphone recognition:** Not verified in this environment (automated tooling cannot supply live microphone audio).
+- **Real audible speech synthesis:** Not verified in this environment (no audible speaker monitoring).
+- **Live DB browser E2E:** Not re-run because no disposable loopback PostgreSQL cluster (`TEST_DATABASE_URL`) is installed or configured in this environment (`psql`/`pg_isready` unavailable, `.env.local` points to hosted Neon which is off-limits for P11-A). All voice logic was verified deterministically via controlled browser Speech API mocks in `tests/voice-speech.test.ts`.
+- **Owner manual checks before merge:** Open the app in Chrome/Edge over `localhost` or HTTPS, test mic permission allow/deny, dictate in `en-IN` and `hi-IN` (verify text appears editable without auto-submitting, including "yes"/"haan"), test `Read aloud` / `Stop` / `Auto-read`, verify cleanup on conversation switch and logout, and inspect `1440×900`, `390×844`, and `320×700` viewports.
+
 ## P10-R independent live order tracking review
 
 Reviewed `feat/live-order-tracking` against `origin/main` base `d7c20ff4357b43ab484792981d91d424386b0794`.

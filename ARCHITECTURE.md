@@ -57,6 +57,16 @@ At placement the simulator stores its scheduled timestamps. ACCEPTED falls two s
 - **Frontend consistency:** `OrderStreamManager` (`web/src/api/order-stream.ts`) keeps at most one SSE connection per displayed non-terminal order (capped at 3 concurrent streams), skips terminal orders, uses bounded exponential backoff on reconnect, ignores duplicates/stale revisions, and closes immediately on cancellation, delivery, unmount, logout, or account switch. Zero Gemini calls are made for live tracking.
 - **Proxy requirements:** Production proxies must disable response buffering (`X-Accel-Buffering: no`, `Cache-Control: no-store, no-transform`) and allow long-lived HTTP responses up to at least 2 minutes. Public HTTPS proxy verification remains pending.
 
+### Voice ordering (browser-native)
+
+`web/src/voice/speech.ts` and `web/src/voice/useVoiceControls.ts` add speech input and output strictly as a client-side extension of the existing chat composer and settled message list:
+
+- **Zero backend/schema changes:** No paid speech API, API key, server-side audio storage, database migration, or extra LLM call is introduced.
+- **Separate feature detection:** `detectSpeechRecognition` checks `SpeechRecognition` and `webkitSpeechRecognition`; `detectSpeechSynthesis` checks `speechSynthesis` and `SpeechSynthesisUtterance`. Unsupported browsers keep the normal text composer active.
+- **Bounded, non-submitting input:** `SpeechRecognitionController` enforces a single active session, a 30-second max listening window, interim/final transcript merging that preserves existing typed text and respects the 2,000-character limit, and clean teardown on stop, error, unexpected end, navigation, logout, account switch, or unmount. It never auto-submits transcripts; every submitted voice message enters the existing authenticated chat pipeline with full diet, allergen, budget, preview, and high-value approval checks.
+- **Safe, mutually exclusive output:** `SpeechSynthesisController` reads only settled responses via `buildTurnSpeechText` (assistant/clarification text and safe summaries of authoritative preview/order cards). It excludes tool traces, JSON, confirmation/prompt IDs, tokens, and internal errors. Optional auto-read defaults to `false` and skips historical turns on load. `createVoiceCoordinator` enforces mutual exclusion so recognition stops playback and playback aborts recognition.
+- **Privacy and browser dependency:** Microphone access is requested only after explicit click. Recognition may rely on external browser/vendor speech services and requires HTTPS outside localhost. Hinglish code-switching is best-effort; full deterministic Hinglish language handling is deferred to P12.
+
 The backend enforces the stages and accepts the exact checkout snapshot. In P4 the host must use two separate explicit user messages for a high-value order. It must bind each message to the pending user, preview and approval stage, use it once and keep both credentials out of model context.
 
 ## MCP transport and identity

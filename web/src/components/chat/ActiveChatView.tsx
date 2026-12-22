@@ -39,6 +39,9 @@ export interface ActiveChatViewProps {
   onRecoverPlacement: (previewId: string) => void;
   onRefreshOrder: (orderId: string) => void;
   onCancelOrder: (orderId: string) => void;
+  synthesisSupported?: boolean;
+  speakingKey?: string | null;
+  onToggleSpeak?: (key: string, text: string) => void;
 }
 
 export function ActiveChatView({
@@ -66,6 +69,9 @@ export function ActiveChatView({
   onRecoverPlacement,
   onRefreshOrder,
   onCancelOrder,
+  synthesisSupported = false,
+  speakingKey = null,
+  onToggleSpeak,
 }: ActiveChatViewProps) {
   const previews = turns.flatMap((turn) => turn.events.flatMap(({ event }) =>
     event.type === 'preview' || event.type === 'high_value_approval' ? [event.preview] : []));
@@ -111,6 +117,9 @@ export function ActiveChatView({
           onRequestFreshReview={recoveryPreviewId ? undefined : onRequestFreshReview}
           onRefreshOrder={onRefreshOrder}
           onCancelOrder={onCancelOrder}
+          synthesisSupported={synthesisSupported}
+          speakingKey={speakingKey}
+          onToggleSpeak={onToggleSpeak}
         />
       ))}
 
