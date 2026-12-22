@@ -1,6 +1,48 @@
 # Verification and eval plan
 Use a disposable test database for integration tests. Run the starter audit, demo and tests with the original ignored data. Record commands, environment, commit and results.
 
+## P7-A Neon recovery and hosted database verification
+
+On 22 Dec 2026, `git switch main` and `git pull --ff-only origin main` confirmed clean, current `main` at `f8631dee`. Verification ran on `fix/neon-hosted-verification`. Neon CLI 9.22.2 used the existing authenticated profile. Running `neon postgres computes list --branch production` and `neon databases list --branch production` with the linked project ID confirmed the active read-write compute and intended database on the existing production branch. Authenticated SQL reached PostgreSQL 18.7, schema `public`, on both the direct and pooled endpoints.
+
+| Connection probe | Direct | Pooled |
+|---|---:|---:|
+| DNS lookup | 529 ms | 71 ms |
+| TCP 5432 | 1,589 ms | 1,550 ms |
+| PostgreSQL TLS negotiation, certificate and hostname verified | 2,223 ms, TLS 1.3 | 772 ms, TLS 1.3 |
+| PostgreSQL login and identity query | 3,376 ms | 3,710 ms |
+
+DNS, TCP/TLS, PostgreSQL connection and SQL query deadlines were 3.5, 6.5, 12 and 6 seconds respectively. The inherited `DATABASE_URL` was a JDBC value that overrides the ignored `.env.local` and is invalid for the runtime. Verification explicitly selected the linked file values in subprocesses. P4-R already read the direct URL from that file, so its earlier timeout remains unexplained and did not recur. The successful checks required no browser authentication, compute configuration changes or credential rotation. [Neon connection pooling](https://neon.com/docs/connect/connection-pooling) · [Neon CLI Postgres commands](https://neon.com/docs/cli/postgres)
+
+| Database gate | Result |
+|---|---|
+| Read-only preflight on both endpoints | Three finished migrations matched the SHA-256 hashes of the committed Git blobs. Both endpoints returned the same catalogue counts and ordered row digests. |
+| `prisma migrate status` and direct `prisma migrate diff --from-config-datasource --to-schema .local/p7a-prisma/before.prisma --exit-code` | Status listed only `20261222120000_genie_foundation` pending. Diff against the pre-Genie committed schema found zero drift. |
+| `prisma migrate deploy --config .local/p7a-prisma/prisma.config.ts` | Applied only the reviewed additive Genie migration using the existing direct endpoint. The ignored Prisma directory used exact committed bytes so Windows CRLF conversion could not change the applied checksum. Repository migration files were untouched. [Prisma 7 migration commands](https://www.prisma.io/docs/cli/v7/migrate) |
+| `prisma migrate status` and direct `prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code` | Schema current, zero drift, all four ledger checksums matched Git on both endpoints. The catalogue digests stayed identical. Genie keys and indexes, existing check constraints, and the enabled order-item immutability trigger were present. |
+| `node scripts/seed.ts --verify` against the pooled URL | Read-only field comparison matched the original source across all 120 restaurants and 3,000 dishes. |
+
+The historical P4-R probe checked `pg_stat_ssl`, which did not establish client-side TLS for this proxied connection. P7-A verified the client TLS socket directly. The first post-migration diagnostic also counted PostgreSQL 18's named NOT NULL constraints with the Genie primary and foreign keys. The corrected read-only query counts the intended constraint types.
+
+### Compiled backend smoke
+
+`npm run build` and `npm run typecheck` passed. `node .local/p7a-smoke.mjs` starts the compiled Express app on loopback in production mode with the verified pooled URL, uses the real MCP SDK, and scopes writes to fresh synthetic users. The ignored runner refuses a second run while its local receipt exists. The production proxy and public HTTPS are separate deployment checks.
+
+| Flow | Hosted evidence |
+|---|---|
+| Authentication | Readiness 200, anonymous profile 401, signup 201, logout 204, revoked session 401, login 204 and authenticated profile 200. The session cookie carried Secure and HttpOnly. |
+| Evaluation token and MCP | Issuance returned 200 with only `token` for a distinct identity. Anonymous MCP returned 401. The SDK listed the eight mandatory tools and `edit_cart`. The actual menu returned D2114 at ₹272 from R085. |
+| Cart and guarded checkout | Eight D2114 servings totalled ₹2,176. The evaluation identity saw an empty cart and received 404 on the owner's cart edit. Placement without a preview ID returned 400. The first prompt-bound approval returned a distinct second prompt and left zero orders. The second created exactly one simulated order. Both message replays returned the original events and preserved the order count. |
+| Tracking and isolation | Owner tracking returned 200 at `PREPARING`. Foreign REST tracking returned 404, foreign MCP tracking returned `NOT_FOUND`, and a second normal account received 404 for the owner's conversation, message and order. The evaluation bearer received 401 on chat history. |
+| Live Genie | One Flash-Lite discovery turn used real MCP search, returned D2114 and settled without a provider error. Two Gemini requests reported 3,479 input tokens and 191 output tokens. |
+| Persistence after restart | A fresh listener and database client recovered three identical settled receipts and the four-turn history. The purchased cart was empty, the order advanced through all five lifecycle events to `DELIVERED`, and foreign tracking still returned 404. |
+
+The synthetic order is `95e1e8f8-fd9c-410d-82b3-02549213def7`. The purchasing account retained one profile, one session with the normal seven-day TTL, one empty cart, two consumed confirmations, one simulated order with one line and five events, one conversation and four turns. It retained zero account MCP bearers. The second normal account logged out after the isolation checks. The read-only `node .local/p7a-isolation.mjs` confirmed that it retained only its user and profile. The evaluation account retained one profile and one normal bearer digest expiring at `2026-12-23T10:41:38.049Z`, with no commerce or chat records. The ignored `.local/p7a-smoke-receipt.json` records the synthetic account and conversation identifiers without credentials.
+
+After the smoke, `node .local/p7a-neon.mjs verify` rechecked the ledger on both connections, matched the original catalogue digests, confirmed Prisma migration status was current, and found zero schema drift. Its final read-only field comparison returned an unclassified failure once. An isolated rerun of `node scripts/seed.ts --verify` with the verified pooled URL passed on the first retry, matching all 3,120 rows. Use `node .local/p7a-neon.mjs verify` for a fresh read-only check. `git diff --check` and `git diff --exit-code f8631dee -- prisma/migrations` passed.
+
+The disposable integration suites, full hosted evaluation, public HTTPS and proxy validation did not run. The smoke used a loopback listener and the hosted database. No application deployment or database reset, reseed or deletion of existing records was performed.
+
 ## P6-A evaluation harness and live pilot
 
 Run on 22 Dec 2026 from `feat/evaluations` at base `70c6dc1` with Node 24.24.0 and PostgreSQL 18.3 on loopback port 55438. Each run migrated a fresh schema in the disposable P6 database, compared the schema with Prisma, seeded and verified all 120 restaurants and 3,000 dishes, then removed its schema. All six source files and four migration SQL files matched their pre-change SHA-256 hashes. Hosted Neon and port 5432 were outside the run.
