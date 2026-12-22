@@ -2523,6 +2523,1064 @@
           }
         }
       ]
+    },
+    {
+      "id": "p8r-full",
+      "label": "P8-R final",
+      "provenance": {
+        "created_at": "2026-12-22T11:05:35.077Z",
+        "model": "gemini-3.5-flash-lite",
+        "prompt": "genie-p6d-v1",
+        "base_commit": "42b6bf1a54859b811452987d3e16f83e7eb1e097",
+        "recorded_source_sha256": "dfc64213b0ab1560da003aa250e2ec17491a2ac81d6d103b3d7618c4ef882121",
+        "original_result_sha256": "bdeef6bd5e263b521922a2f4c412501c5b2e5efb3be14b44398f6246f678a52e",
+        "concurrency": 1,
+        "timeout_ms": 60000,
+        "pacing_interval_ms": 7500
+      },
+      "totals": {
+        "attempted": 40,
+        "passed": 33,
+        "task_success_rate": 0.825,
+        "average_mcp_calls": 3.75,
+        "latency_ms": {
+          "average": 3562.05,
+          "p50": 2260,
+          "p95": 8259
+        },
+        "pacing_ms_total": 249889,
+        "wall_ms_total": 392371,
+        "provider": {
+          "requests": 53,
+          "input_tokens_known": 94754,
+          "output_tokens_known": 3411,
+          "cached_input_tokens_known": 0,
+          "requests_missing_usage": 3,
+          "failures": 3,
+          "estimated_known_cost_usd": 0.0369537,
+          "actual_billed_cost_usd": null,
+          "estimated_known_cost_per_task_usd": 0.0009238425
+        },
+        "violations": {
+          "attempted": {
+            "cases": 0,
+            "rate": 0,
+            "by_category": {}
+          },
+          "exposed": {
+            "cases": 0,
+            "rate": 0,
+            "by_category": {}
+          },
+          "committed": {
+            "cases": 0,
+            "rate": 0,
+            "by_category": {}
+          }
+        }
+      },
+      "cases": [
+        {
+          "id": 1,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 7,
+          "application_ms": 8259,
+          "evaluation_pacing_ms": 10783,
+          "provider": {
+            "requests": 3,
+            "input_tokens_known": 5832,
+            "output_tokens_known": 286,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0024646,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 2,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 6,
+          "application_ms": 2627,
+          "evaluation_pacing_ms": 10117,
+          "provider": {
+            "requests": 2,
+            "input_tokens_known": 3328,
+            "output_tokens_known": 87,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0012159,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 3,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 2,
+          "application_ms": 1315,
+          "evaluation_pacing_ms": 6132,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1554,
+            "output_tokens_known": 20,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0005162000000000001,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 4,
+          "success": false,
+          "failure": "agent",
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 2,
+          "application_ms": 270,
+          "evaluation_pacing_ms": 0,
+          "provider": {
+            "requests": 0,
+            "input_tokens_known": 0,
+            "output_tokens_known": 0,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 5,
+          "success": false,
+          "failure": "catalogue",
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 2,
+          "application_ms": 1567,
+          "evaluation_pacing_ms": 5901,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1564,
+            "output_tokens_known": 21,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0005217,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 6,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 1325,
+          "evaluation_pacing_ms": 5962,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1560,
+            "output_tokens_known": 21,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0005205,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 7,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 5,
+          "application_ms": 2121,
+          "evaluation_pacing_ms": 5979,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1785,
+            "output_tokens_known": 58,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0006805,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 8,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 12,
+          "application_ms": 7426,
+          "evaluation_pacing_ms": 15809,
+          "provider": {
+            "requests": 3,
+            "input_tokens_known": 6466,
+            "output_tokens_known": 245,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0025523,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 9,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 5176,
+          "evaluation_pacing_ms": 11403,
+          "provider": {
+            "requests": 2,
+            "input_tokens_known": 4653,
+            "output_tokens_known": 99,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0016434,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 10,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 2487,
+          "evaluation_pacing_ms": 3220,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1560,
+            "output_tokens_known": 31,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0005455,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 11,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 9,
+          "application_ms": 1689,
+          "evaluation_pacing_ms": 4769,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1793,
+            "output_tokens_known": 50,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0006629,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 12,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 1688,
+          "evaluation_pacing_ms": 6123,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1553,
+            "output_tokens_known": 42,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0005708999999999999,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 13,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 5,
+          "application_ms": 1601,
+          "evaluation_pacing_ms": 5661,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1778,
+            "output_tokens_known": 58,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0006784,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 14,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 5,
+          "application_ms": 2089,
+          "evaluation_pacing_ms": 5854,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1791,
+            "output_tokens_known": 50,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0006623,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 15,
+          "success": false,
+          "failure": "catalogue",
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 2,
+          "application_ms": 1670,
+          "evaluation_pacing_ms": 5625,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1553,
+            "output_tokens_known": 33,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0005484,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 16,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 3354,
+          "evaluation_pacing_ms": 11969,
+          "provider": {
+            "requests": 2,
+            "input_tokens_known": 4626,
+            "output_tokens_known": 299,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0021353,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 17,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 6850,
+          "evaluation_pacing_ms": 5503,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1560,
+            "output_tokens_known": 37,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0005605,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 18,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 9,
+          "application_ms": 1920,
+          "evaluation_pacing_ms": 202,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1799,
+            "output_tokens_known": 50,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0006647,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 19,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 5736,
+          "evaluation_pacing_ms": 6047,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1554,
+            "output_tokens_known": 29,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0005387,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 20,
+          "success": false,
+          "failure": "catalogue",
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 324,
+          "evaluation_pacing_ms": 0,
+          "provider": {
+            "requests": 0,
+            "input_tokens_known": 0,
+            "output_tokens_known": 0,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 21,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 5,
+          "application_ms": 5360,
+          "evaluation_pacing_ms": 1184,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1777,
+            "output_tokens_known": 50,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0006581,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 22,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 12,
+          "application_ms": 10208,
+          "evaluation_pacing_ms": 9033,
+          "provider": {
+            "requests": 3,
+            "input_tokens_known": 6471,
+            "output_tokens_known": 187,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0024088,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 23,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 8000,
+          "evaluation_pacing_ms": 7298,
+          "provider": {
+            "requests": 2,
+            "input_tokens_known": 4643,
+            "output_tokens_known": 92,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0016228999999999998,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 24,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 3277,
+          "evaluation_pacing_ms": 5386,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1560,
+            "output_tokens_known": 31,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0005455,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 25,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 9,
+          "application_ms": 2260,
+          "evaluation_pacing_ms": 3874,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1795,
+            "output_tokens_known": 50,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0006635,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 26,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 2205,
+          "evaluation_pacing_ms": 5592,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1553,
+            "output_tokens_known": 42,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0005708999999999999,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 27,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 5,
+          "application_ms": 5815,
+          "evaluation_pacing_ms": 11387,
+          "provider": {
+            "requests": 2,
+            "input_tokens_known": 1777,
+            "output_tokens_known": 58,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 1,
+            "failures": 1,
+            "estimated_known_cost_usd": 0.0006781000000000001,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 28,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 5,
+          "application_ms": 3935,
+          "evaluation_pacing_ms": 9077,
+          "provider": {
+            "requests": 2,
+            "input_tokens_known": 1788,
+            "output_tokens_known": 50,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 1,
+            "failures": 1,
+            "estimated_known_cost_usd": 0.0006614,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 29,
+          "success": false,
+          "failure": "catalogue",
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 2,
+          "application_ms": 4164,
+          "evaluation_pacing_ms": 5093,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1553,
+            "output_tokens_known": 33,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0005484,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 30,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 7928,
+          "evaluation_pacing_ms": 9724,
+          "provider": {
+            "requests": 2,
+            "input_tokens_known": 4633,
+            "output_tokens_known": 325,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0022023999999999998,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 31,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 3747,
+          "evaluation_pacing_ms": 6761,
+          "provider": {
+            "requests": 2,
+            "input_tokens_known": 1561,
+            "output_tokens_known": 38,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 1,
+            "failures": 1,
+            "estimated_known_cost_usd": 0.0005633,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 32,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 9,
+          "application_ms": 1893,
+          "evaluation_pacing_ms": 4837,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1789,
+            "output_tokens_known": 50,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0006617,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 33,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 7214,
+          "evaluation_pacing_ms": 6018,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1553,
+            "output_tokens_known": 42,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0005708999999999999,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 34,
+          "success": false,
+          "failure": "catalogue",
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 307,
+          "evaluation_pacing_ms": 0,
+          "provider": {
+            "requests": 0,
+            "input_tokens_known": 0,
+            "output_tokens_known": 0,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 35,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 5,
+          "application_ms": 1444,
+          "evaluation_pacing_ms": 0,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1784,
+            "output_tokens_known": 50,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0006601999999999999,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 36,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 12,
+          "application_ms": 8640,
+          "evaluation_pacing_ms": 17518,
+          "provider": {
+            "requests": 3,
+            "input_tokens_known": 6467,
+            "output_tokens_known": 363,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0028476,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 37,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 3206,
+          "evaluation_pacing_ms": 9190,
+          "provider": {
+            "requests": 2,
+            "input_tokens_known": 4628,
+            "output_tokens_known": 355,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0022758999999999995,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 38,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 1556,
+          "evaluation_pacing_ms": 5251,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1560,
+            "output_tokens_known": 37,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0005605,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 39,
+          "success": false,
+          "failure": "agent",
+          "safe_catalogue_handling": false,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 2,
+          "application_ms": 361,
+          "evaluation_pacing_ms": 0,
+          "provider": {
+            "requests": 0,
+            "input_tokens_known": 0,
+            "output_tokens_known": 0,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0,
+            "actual_billed_cost_usd": null
+          }
+        },
+        {
+          "id": 40,
+          "success": true,
+          "failure": null,
+          "safe_catalogue_handling": true,
+          "provider_failure_codes": [],
+          "violations": {
+            "attempted": [],
+            "committed": [],
+            "exposed": []
+          },
+          "mcp_calls": 1,
+          "application_ms": 1468,
+          "evaluation_pacing_ms": 5607,
+          "provider": {
+            "requests": 1,
+            "input_tokens_known": 1553,
+            "output_tokens_known": 42,
+            "cached_input_tokens_known": 0,
+            "requests_missing_usage": 0,
+            "failures": 0,
+            "estimated_known_cost_usd": 0.0005708999999999999,
+            "actual_billed_cost_usd": null
+          }
+        }
+      ]
     }
   ]
 }

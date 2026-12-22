@@ -15,7 +15,7 @@ import { cartItemQuestion, ownedOrderReference, resolveAction, type Call } from 
 import { categoryTerm, discoveryReply, foodCategory, foodPreferenceQuestion, lacksFoodPreference, matchesFoodCategory, type FoodCategory } from './discovery.ts';
 import { createGeminiProvider, providerTimeoutMs } from './gemini.ts';
 import { executionBudget, pauseForPacing, type ExecutionBudget } from './execution-budget.ts';
-import { mutationIntent, normalized, orderRequest, requestedDish, shoppingFromText, unsupportedAllergy, wantsPreview } from './language.ts';
+import { mutationIntent, normalized, orderRequest, requestedDish, shoppingFromText, simpleCourseRequest, unsupportedAllergy, wantsPreview } from './language.ts';
 import { createGenieMcp, type AccountPrincipal } from './mcp.ts';
 import {
   allowedTools, isReadTool, providerMessages, providerResult, providerStep, safeCart, safeCode, ProviderFailure,
@@ -289,6 +289,13 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       const result = data.total || row.clarification !== foodPreferenceQuestion || shopping.dish
         ? data : await call('search_restaurants', { ...policy.discover({ cuisine: reply }), page: 1, limit: 20 });
       groundDiscovery({ data: result }, events, shopping.dish ?? reply, privateValues);
+      changes.clarification = null;
+      return;
+    }
+    const course = !intent && simpleCourseRequest(input.text);
+    if (course) {
+      const data = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
+      groundDiscovery({ data }, events, course, privateValues, false, course);
       changes.clarification = null;
       return;
     }
