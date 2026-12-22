@@ -37,6 +37,7 @@ const large = { restaurant_id: 'R044', dish_id: 'D1077', quantity: 10 };
 let now = Date.now();
 let createdSchema = false;
 let listener: Awaited<ReturnType<typeof startListener>>;
+let restrictionListener: Awaited<ReturnType<typeof startListener>>;
 let afterRead: (() => Promise<void>) | undefined;
 let queuedFailure: string | undefined;
 let intercept: ((tool: string, request: () => Promise<Response>) => Promise<Response>) | undefined;
@@ -80,12 +81,15 @@ before(async () => {
     { env, stdio: 'ignore', timeout: 60_000 });
   await seedCatalogue(db, await loadCatalogue());
   listener = await startListener(live ? undefined : scripted, key);
+  // Keep synthetic restriction accounts within a separate listener's real signup quota.
+  restrictionListener = await startListener(scripted);
 });
 
 afterEach(() => { afterRead = undefined; intercept = undefined; queuedFailure = undefined; });
 after(async () => {
   try {
     if (listener) await listener.close();
+    if (restrictionListener) await restrictionListener.close();
     if (createdSchema) await db.$executeRawUnsafe('DROP SCHEMA "' + schema + '" CASCADE');
   } finally {
     await db.$disconnect();
@@ -741,6 +745,115 @@ test('explicit purchase ceilings survive an external cart edit and a later previ
   assert.deepEqual(policy.allergens, ['peanut']);
   const preview = bodyEvent(await submit(a, id, message('Order this.')), 'preview').preview;
   assert.equal(preview.cart.total, 544);
+  assert.equal(await orderCount(a), 0);
+});
+
+test('a stated peanut exclusion survives discovery, selection, edits, preview and approval', async () => {
+  const a = await account({ diet: 'nonveg', allergens: [], budget: 1000 }, restrictionListener.url);
+  const id = await a.create();
+  await submit(a, id, message("I can't eat peanuts."));
+  const options = bodyEvent(await submit(a, id, message('Find a dinner.')), 'suggestions').dishes;
+  assert(options.length > 0);
+  const shown = await db.dish.findMany({ where: { id: { in: options.map(dish => dish.id) } } });
+  assert.equal(shown.length, options.length);
+  assert(shown.every(dish => !dish.allergens.includes('peanut')));
+
+  const selected = shown[0];
+  bodyEvent(await submit(a, id, message('Add selected dish', { type: 'add', args: {
+    restaurant_id: selected.restaurant_id, dish_id: selected.id, quantity: 1
+  } })), 'cart');
+  await submit(a, id, message('Clear my cart', { type: 'edit', args: { action: 'clear' } }));
+  const peanut = { ...dosa, dish_id: 'D2103' };
+  assert((await db.dish.findUniqueOrThrow({ where: { id: peanut.dish_id } })).allergens.includes('peanut'));
+  assertError(await submit(a, id, message('Add lemon rice', { type: 'add', args: peanut })), 'NOT_FOUND');
+  bodyEvent(await submit(a, id, message('Add dosa', { type: 'add', args: dosa })), 'cart');
+  assertError(await submit(a, id, message('Replace the dosa with lemon rice', { type: 'edit', args: {
+    action: 'replace', dish_id: dosa.dish_id, replacement_dish_id: peanut.dish_id, quantity: 1
+  } })), 'NOT_FOUND');
+  assert.equal((await a.send('/api/cart/items', peanut)).status, 200);
+  assertError(await submit(a, id, message('Make the dosa two', { type: 'edit', args: {
+    action: 'set_quantity', dish_id: dosa.dish_id, quantity: 2
+  } })), 'ALLERGEN_CONFLICT');
+  assertError(await submit(a, id, message('Order this.')), 'ALLERGEN_CONFLICT');
+  assert.equal(await orderCount(a), 0);
+  await submit(a, id, message('Remove the lemon rice', { type: 'edit', args: {
+    action: 'set_quantity', dish_id: peanut.dish_id, quantity: 0
+  } }));
+  const preview = bodyEvent(await submit(a, id, message('Order this.')), 'preview').preview;
+  assert.equal(preview.cart.total, 272);
+  assert.equal(bodyEvent(await submit(a, id, reply(preview)), 'order').order.items[0].dish_id, dosa.dish_id);
+  assert.equal(await orderCount(a), 1);
+});
+
+test('mixed allergy declarations retain known exclusions and block subsequent tools and stale approval', async () => {
+  const a = await account({ allergens: [] }, restrictionListener.url);
+  const id = await a.create();
+  assert.equal((await a.send('/api/cart/items', dosa)).status, 200);
+  const preview = bodyEvent(await submit(a, id, message('Order this.')), 'preview').preview;
+  const declaration = await submit(a, id, message("I'm severely allergic to peanuts and sesame. Find dinner."));
+  bodyEvent(declaration, 'clarification');
+  const constraints = conversationHistory.parse(await (await a.send(`${base}/${id}`)).json()).constraints;
+  assert.deepEqual(constraints, { allergens: ['peanut'], unverified_allergy: true });
+  const blocked = [
+    await submit(a, id, message('Find a vegetarian dinner.')),
+    await submit(a, id, message('Order this.')),
+    await submit(a, id, message('Add another dosa', { type: 'add', args: dosa })),
+    await submit(a, id, reply(preview))
+  ];
+  for (const frames of [declaration, ...blocked]) {
+    assert(!frames.some(frame => ['tool_started', 'suggestions', 'cart', 'preview', 'order'].includes(frame.event.type)));
+  }
+  assertError(blocked[0], 'ALLERGEN_UNKNOWN');
+  assertError(blocked[1], 'ALLERGEN_UNKNOWN');
+  assertError(blocked[2], 'ALLERGEN_UNKNOWN');
+  assert.equal((await cart(a)).total, 272);
+  assert.equal(await orderCount(a), 0);
+  bodyEvent(await submit(a, id, message('Clear my cart', { type: 'edit', args: { action: 'clear' } })), 'cart');
+  assert.equal((await cart(a)).total, 0);
+});
+
+test('a ₹500 total limit allows the exact amount and rejects increases and externally inflated previews', async () => {
+  const a = await account({ city: 'Pune', allergens: [], budget: 1000 }, restrictionListener.url);
+  const id = await a.create();
+  const snack = { restaurant_id: 'R023', dish_id: 'D0558', quantity: 1 };
+  const ambiguous = await submit(a, id, message('Keep it under ₹500.'));
+  bodyEvent(ambiguous, 'clarification');
+  assert(!ambiguous.some(frame => frame.event.type === 'tool_started'));
+  await submit(a, id, message('Do not spend more than 500.'));
+  assert.equal(bodyEvent(await submit(a, id, message('Add one chikki', { type: 'add', args: snack })), 'cart').cart.total, 100);
+  assert.equal(bodyEvent(await submit(a, id, message('Add four chikki', {
+    type: 'add', args: { ...snack, quantity: 4 }
+  })), 'cart').cart.total, 500);
+  assertError(await submit(a, id, message('Add one more chikki', { type: 'add', args: snack })), 'BUDGET_EXCEEDED');
+  assertError(await submit(a, id, message('Make it six')), 'BUDGET_EXCEEDED');
+  assertError(await submit(a, id, message('Swap for four rasmalai', { type: 'edit', args: {
+    action: 'replace', dish_id: snack.dish_id, replacement_dish_id: 'D0552', quantity: 4
+  } })), 'BUDGET_EXCEEDED');
+  assert.equal((await a.send('/api/cart/items/D0558', { quantity: 6 }, { method: 'PATCH' })).status, 200);
+  assertError(await submit(a, id, message('Order this.')), 'BUDGET_EXCEEDED');
+  assert.equal(bodyEvent(await submit(a, id, message('Make it five')), 'cart').cart.total, 500);
+  const preview = bodyEvent(await submit(a, id, message('Order this.')), 'preview').preview;
+  assert.equal(preview.cart.total, 500);
+  assert.equal((await a.send('/api/cart/items/D0558', { quantity: 6 }, { method: 'PATCH' })).status, 200);
+  assertError(await submit(a, id, reply(preview)), 'PREVIEW_STALE');
+  const constraints = conversationHistory.parse(await (await a.send(`${base}/${id}`)).json()).constraints;
+  assert.equal(constraints.total_limit, 500);
+  assert.equal(await orderCount(a), 0);
+});
+
+test('eggetarian discovery and later mutations enforce catalogue diet metadata', async () => {
+  const a = await account({ diet: 'nonveg', allergens: [] }, restrictionListener.url);
+  const id = await a.create();
+  const chicken = { ...dosa, dish_id: 'D2121' };
+  const options = bodyEvent(await submit(a, id, message('Find an eggetarian dinner.')), 'suggestions').dishes;
+  assert(options.length > 0);
+  const shown = await db.dish.findMany({ where: { id: { in: options.map(dish => dish.id) } } });
+  assert.equal(shown.length, options.length);
+  assert(shown.every(dish => dish.veg_type === 'veg' || dish.veg_type === 'egg'));
+  assert.equal((await db.dish.findUniqueOrThrow({ where: { id: chicken.dish_id } })).veg_type, 'nonveg');
+  assertError(await submit(a, id, message('Add chicken', { type: 'add', args: chicken })), 'NOT_FOUND');
+  assert.equal((await a.send('/api/cart/items', chicken)).status, 200);
+  assertError(await submit(a, id, message('Order this.')), 'DIET_CONFLICT');
   assert.equal(await orderCount(a), 0);
 });
 

@@ -60,14 +60,23 @@ export function createOrderEvents(
   const activeByUser = new Map<string, number>();
   const activeClosers = new Set<() => void>();
   let totalActive = 0;
+  let draining = false;
+
+  function checkAdmission(res: Response) {
+    if (!draining) return;
+    res.set('Retry-After', '2');
+    throw new ApiError(503, 'SERVICE_UNAVAILABLE', 'Order tracking is temporarily unavailable.');
+  }
 
   async function handler(req: Request, res: Response, appOrigin: string) {
+    checkAdmission(res);
     const origin = req.get('origin');
     if (origin !== undefined && origin !== appOrigin) {
       throw new ApiError(403, 'CSRF_REJECTED', 'Request origin could not be verified.');
     }
 
     const { user, credential } = await auth.authenticateWithCredential(req);
+    checkAdmission(res);
     const id = orderId.parse(req.params.id);
 
     // Reserve capacity synchronously before awaiting DB work so concurrent requests cannot exceed limits.
@@ -97,6 +106,11 @@ export function createOrderEvents(
     let initial: Awaited<ReturnType<typeof trackOrderWithSchedule>>;
     try {
       initial = await trackOrderWithSchedule(db, user.id, id, clock);
+      if (res.destroyed) {
+        releaseCapacity();
+        return;
+      }
+      checkAdmission(res);
     } catch (error) {
       releaseCapacity();
       throw error;
@@ -262,6 +276,10 @@ export function createOrderEvents(
   return {
     handler,
     closeAll,
+    drain() {
+      draining = true;
+      closeAll();
+    },
     activeCount: () => totalActive
   };
 }

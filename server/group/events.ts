@@ -67,6 +67,13 @@ export function createGroupEvents(
   const activeByUser = new Map<string, number>();
   const activeClosers = new Set<() => void>();
   let totalActive = 0;
+  let draining = false;
+
+  function checkAdmission(res: Response) {
+    if (!draining) return;
+    res.set('Retry-After', '2');
+    throw new ApiError(503, 'SERVICE_UNAVAILABLE', 'Group sync is temporarily unavailable.');
+  }
 
   async function readAuthorizedState(groupId: string, userId: string, now: Date): Promise<GroupStateProjection> {
     const group = await db.groupOrderSession.findUnique({
@@ -108,12 +115,14 @@ export function createGroupEvents(
   }
 
   async function handler(req: Request, res: Response, appOrigin: string) {
+    checkAdmission(res);
     const origin = req.get('origin');
     if (origin !== undefined && origin !== appOrigin) {
       throw new ApiError(403, 'CSRF_REJECTED', 'Request origin could not be verified.');
     }
 
     const { user, credential } = await auth.authenticateWithCredential(req);
+    checkAdmission(res);
     if (user.kind !== 'account' || credential.kind !== 'session') {
       throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required.');
     }
@@ -145,6 +154,11 @@ export function createGroupEvents(
     let initial: GroupStateProjection;
     try {
       initial = await readAuthorizedState(id, user.id, clock());
+      if (res.destroyed) {
+        releaseCapacity();
+        return;
+      }
+      checkAdmission(res);
     } catch (error) {
       releaseCapacity();
       throw error;
@@ -305,6 +319,10 @@ export function createGroupEvents(
   return {
     handler,
     closeAll,
+    drain() {
+      draining = true;
+      closeAll();
+    },
     activeCount: () => totalActive
   };
 }

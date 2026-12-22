@@ -6,7 +6,7 @@ P1 HTTP shipped through PR #1 and P2 commerce through PR #2. P3 implements the M
 
 | Endpoint | Request and response |
 |---|---|
-| `GET /health` | Public. Returns 200 with `{"status":"ok"}` when PostgreSQL can query the catalogue, cart and order tables. Returns 503 with `SERVICE_UNAVAILABLE` if the database or required schema is unavailable. |
+| `GET /health` | Public readiness. Returns 200 with `{"status":"ok"}` when the configured PostgreSQL schema has the required application tables, including group ordering, and at least one open restaurant has a dish. Returns 503 with `SERVICE_UNAVAILABLE` during drain or when readiness fails. Migration status, exact catalogue counts, and SQL-only constraints are release checks. |
 | `POST /api/eval/token` | Accepts exactly `{city,diet,allergens,budget?}`. Returns 200 with `{"token":"..."}`. Each request creates an isolated user and profile. Budget remains optional for compatibility with the supplied intents. |
 | `POST /api/auth/signup` | Accepts `{email,password,profile}`. Sets a server session cookie and returns 201 with an empty body. |
 | `POST /api/auth/login` | Accepts `{email,password}`. Sets a fresh session cookie and returns 204. Bad email/password combinations have the same 401 response. |
@@ -79,6 +79,8 @@ The backend checks that the caller presents the right credential at each step. E
 Accepts the same account session cookie or evaluation bearer credential as `GET /api/orders/:id`. If an `Origin` header is present, it must match `APP_ORIGIN` (otherwise 403 `CSRF_REJECTED`). Malformed UUIDs return 400 `INVALID_INPUT`. Unknown and foreign orders both return 404 `NOT_FOUND` before streaming begins. Per-account capacity (4 active streams) returns 429 `RATE_LIMITED` and global capacity (64 active streams) returns 503 `STREAM_BUSY` with `Retry-After: 2`.
 
 Response headers: `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-store, no-transform`, and `X-Accel-Buffering: no`. Heartbeat comments (`: heartbeat`) arrive every 10 seconds. Streams have a 2-minute lifetime cap and a 64 KiB buffered-write guard, and close automatically after terminal states (`DELIVERED` or `CANCELLED`), credential expiry/revocation, client disconnect, or server shutdown.
+
+During shutdown, new personal and group stream requests return `503 SERVICE_UNAVAILABLE` with `Retry-After: 2` before SSE headers.
 
 ```text
 id: 8f7f6e56-c075-49ae-9ada-71bb8821178b:1:PLACED
@@ -253,4 +255,6 @@ All routes require an authenticated **account** session cookie (`authenticateAcc
 | `POST /api/groups/:id/checkout` | `{confirmation_id}` | `201 GroupOrderSnapshot` (or `202 CONFIRMATION_REQUIRED` for stage 1 > ₹2,000) | `403 FORBIDDEN`, `404 NOT_FOUND`, `409 PREVIEW_USED` (with `details.order_id` on final replay)/`PREVIEW_EXPIRED`/`PREVIEW_STALE`/`GROUP_CLOSED` |
 | `GET /api/groups/:id/order` | — | `200 GroupOrderSnapshot` (`address` omitted for non-host participants) | `404 NOT_FOUND` |
 | `POST /api/groups/:id/order/cancel` | — | `200 GroupOrderSnapshot` (host-only; reuses `cancelOrder`) | `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CANNOT_CANCEL` |
-| `GET /api/groups/:id/events` | — | `200 text/event-stream` (`groupStreamFrame`: `snapshot`/`updated`) | `401 UNAUTHENTICATED`, `403 CSRF_REJECTED`, `404 NOT_FOUND`, `429 RATE_LIMITED`, `503 STREAM_BUSY` |
+| `GET /api/groups/:id/events` | — | `200 text/event-stream` (`groupStreamFrame`: `snapshot`/`updated`) | `401 UNAUTHENTICATED`, `403 CSRF_REJECTED`, `404 NOT_FOUND`, `429 RATE_LIMITED`, `503 STREAM_BUSY` or `SERVICE_UNAVAILABLE` during drain |
+
+Group checkout rechecks both the confirmation and group session deadlines after validation and lock acquisition, before issuing a challenge or placing an order. The second stage shares the original expiry. A consumed final confirmation still reports the existing owned order on replay after expiry.

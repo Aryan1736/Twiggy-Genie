@@ -19,7 +19,7 @@ import { buildGenieContextResponse, contextualIntroText, rankByContext, type Wea
 import { resolveTimeContext } from '../context/time.ts';
 import { createWeatherProvider, type WeatherProvider } from '../context/weather.ts';
 import { catalogueCity } from '../../shared/http.ts';
-import { contextualRequest, detectResponseLanguage, mutationIntent, normalized, orderRequest, preferenceRequest, requestedDish, shoppingFromText, simpleCourseRequest, unsupportedAllergy, wantsPreview, type ResponseLanguage } from './language.ts';
+import { contextualRequest, detectResponseLanguage, mutationIntent, needsSpendingScope, normalized, orderRequest, preferenceRequest, requestedDish, shoppingFromText, simpleCourseRequest, wantsPreview, type ResponseLanguage } from './language.ts';
 import { createGenieMcp, type AccountPrincipal } from './mcp.ts';
 import { rankByPreferences, readPreferences } from './preferences.ts';
 import {
@@ -188,13 +188,21 @@ export function createGenie(db: PrismaClient, config: Config, options: {
     const { city, diet, allergens, budget } = principal.profile;
     const saved = { city, diet, allergens, budget: budget ?? undefined };
     const priorShopping = shoppingConstraints.parse(row.constraints);
-    if (!action && unsupportedAllergy(input.text)) {
+    const shopping = !action ? shoppingFromText(input.text, priorShopping) : priorShopping;
+    const answering = row.clarification === foodPreferenceQuestion || row.clarification === cartItemQuestion;
+    if (!action && answering) {
+      for (const key of ['discovery_budget', 'max_dish_price', 'max_eta_minutes'] as const) {
+        if (priorShopping[key] !== undefined && shopping[key] !== undefined) shopping[key] = Math.min(priorShopping[key], shopping[key]);
+      }
+    }
+    const updatedConstraints = !isDeepStrictEqual(priorShopping, shopping);
+    if (updatedConstraints) await state.beforeChange(principal.id, row, shopping);
+    if (shopping.unverified_allergy && !priorShopping.unverified_allergy) {
       const text = t(
         'The catalogue cannot verify that allergy. Update the shopping restrictions before requesting recommendations or checkout.',
         'Catalogue is allergy ya exclusion ko verify nahi kar sakta. Recommendations ya checkout se pehle shopping restrictions update karein.',
         'कैटलॉग इस एलर्जी या एक्सक्लूज़न को सत्यापित नहीं कर सकता। सुझाव या चेकआउट से पहले शॉपिंग प्रतिबंध अपडेट करें।'
       );
-      await state.beforeChange(principal.id, row, { ...priorShopping, unverified_allergy: true });
       changes.clarification = text;
       events.push({ type: 'clarification', text });
       return;
@@ -212,15 +220,11 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       )));
       return;
     }
-    const shopping = !action ? shoppingFromText(input.text, priorShopping) : priorShopping;
-    const answering = row.clarification === foodPreferenceQuestion || row.clarification === cartItemQuestion;
-    if (!action && answering) {
-      for (const key of ['discovery_budget', 'max_dish_price', 'max_eta_minutes'] as const) {
-        if (priorShopping[key] !== undefined && shopping[key] !== undefined) shopping[key] = Math.min(priorShopping[key], shopping[key]);
-      }
+    if (!action && needsSpendingScope(input.text)) {
+      await state.beforeChange(principal.id, row);
+      clarify('Is that limit for each dish or the whole order?');
+      return;
     }
-    const updatedConstraints = !isDeepStrictEqual(priorShopping, shopping);
-    if (updatedConstraints) await state.beforeChange(principal.id, row, shopping);
     const policy = shoppingPolicy(saved, shopping);
     if (action?.type === 'consent' || action?.type === 'recover') {
       if (!row.confirmation) throw new Error('Missing claimed checkout credential.');

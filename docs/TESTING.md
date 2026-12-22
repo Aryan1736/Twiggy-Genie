@@ -1,6 +1,98 @@
 # Verification and eval plan
 Use a disposable test database for integration tests. Run the starter audit, demo and tests with the original ignored data. Record commands, environment, commit and results.
 
+## P15-R integrated hardening review
+
+Reviewed the complete uncommitted P15-B1/B2 diff on `fix/final-hardening` at `1b741676f21e38792b6f041be81c3fba49c649e3`. Verified both P13 and P14 feature commits are ancestors. Traced persisted chat restrictions, approval invalidation and recovery, all persisted lifecycle writers, group expiry, both stream drain paths, and readiness. The review found three bounded parser regressions.
+
+| Severity | Reproduction on the integrated branch | Correction and evidence |
+|---|---|---|
+| High | “I'm severely allergic to peanuts” produced no exclusion and “I am highly allergic to sesame” produced no unresolved flag. The B1 prefix required an unqualified declaration. | Accept a bounded list of severity adverbs between the first-person declaration and `allergic to`. Test known and unsupported allergens and negation. The real chat/MCP mixed-list scenario now uses the qualified wording after a preview and checks that old approval and later purchases stay blocked. [Parser](../server/genie/language.ts#L437) · [Language regression](../tests/genie-language.test.ts) · [Chat regression](../tests/chat.integration.ts) |
+| Medium | “Keep the total under 30 minutes” set both the ETA limit and a ₹30 purchase ceiling. The new amount matcher accepted time units. | Exclude time units from the spending matcher. Confirm the phrase retains the ETA alone and an unscoped time preference leaves spending clarification unused. [Parser](../server/genie/language.ts#L170) · [Language regression](../tests/genie-language.test.ts) |
+| Low | “I am not eggetarian” added an eggetarian task diet. The new detector matched an isolated keyword in a negated statement. | Exclude bounded negative forms when detecting eggetarian intent. A negative follow-up retains an already recorded restriction. [Parser](../server/genie/language.ts#L417) · [Language regression](../tests/genie-language.test.ts) |
+
+Group placement samples authorization time after catalogue locking and validation. An expired, unconsumed confirmation cannot authorize either stage. Completed replay still returns the already placed order reference. Personal REST, MCP and SSE lifecycle writers acquire the owner advisory lock before the order row lock. Group tracking acquires the caller and group advisory locks before that row lock, then rereads order state. Group SSE projects status without writing. The confirmed paths acquire no advisory lock after the order row.
+
+Readiness uses one read-only PostgreSQL probe for required tables and an open restaurant with a dish. Migration and exact catalogue verification are independent checks. Both order SSE managers reject admissions during drain and release stream timers and subscriptions. Accepted chat uses the existing settlement path. The compiled Windows smoke dispatches the Node SIGTERM event via IPC. Hosted Linux signal handling and proxy behavior remain release gates.
+
+An early invocation was stopped after review identified the ETA and negated-diet regressions. The next invocation pointed at the empty default schema for the contextual integration test, which reuses the configured schema while other integration suites provision their own. The focused contextual test passed with the migrated and seeded `p15r_release` schema and its existing stubbed weather provider. The final invocation used that schema. Separate attempt totals do not contribute to the final baseline.
+
+The final single invocation exercised **25 files and 223 tests** in **247,972.1843 ms**. It recorded **221 passed, 0 failed, 0 cancelled, and 2 skipped**. The skips were the opt-in live chat smoke and the live Gemini MCP proposal smoke. Browser coverage for this stage consists of deterministic frontend tests and the prior browser evidence.
+
+Reproduction on Node 24.24.0 with the prepared loopback cluster and the migrated, seeded `p15r_release` schema:
+
+```powershell
+$env:TEST_DATABASE_URL = 'postgresql://p15r@127.0.0.1:55439/twiggy_p15r?schema=p15r_release'
+$env:DATABASE_URL = 'postgresql://unused@127.0.0.1:55439/unused'
+$env:DATABASE_URL_UNPOOLED = $env:DATABASE_URL
+$env:GENIE_LIVE_SMOKE = '0'
+$env:WEATHER_ENABLED = 'false'
+$env:GOOGLE_GENERATIVE_AI_API_KEY = ''
+$env:GEMINI_API_KEY = ''
+$suite = @(rg --files tests evals web -g '*.test.ts' -g '*.integration.ts' | Sort-Object)
+node --test --test-concurrency=1 @suite
+```
+
+The inventory contains `evals/harness.test.ts` and these 24 files in `tests/`:
+
+- Unit and deterministic frontend: `checkout.test.ts`, `commerce.test.ts`, `context.test.ts`, `frontend.test.ts`, `genie-hinglish.test.ts`, `genie-language.test.ts`, `genie-preferences.test.ts`, `genie-provider.test.ts`, `group-frontend.test.ts`, `group.test.ts`, `http.test.ts`, `order-events.test.ts`, `policy.test.ts`, `voice-speech.test.ts`.
+- Integration: `chat.integration.ts`, `context.integration.ts`, `genie-hinglish.integration.ts`, `genie.integration.ts`, `group-basket.integration.ts`, `group-checkout.integration.ts`, `group.integration.ts`, `mcp.integration.ts`, `order-events.integration.ts`, `postgres.integration.ts`.
+
+Build checks ran `npm run typecheck`, `npm run build`, `npm --prefix web run typecheck`, `npm --prefix web run build`, and `npm run audit:data`. The web bundle emitted Zod annotation warnings and a chunk-size warning. All four audits returned zero reported vulnerabilities: `npm audit --json`, `npm audit --json --omit=dev`, `npm --prefix web audit --json`, and `npm --prefix web audit --json --omit=dev`.
+
+With both Prisma connection variables scoped to `p15r_release`, `node node_modules/prisma/build/index.js migrate deploy` and `migrate status` reported seven current migrations. `migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code` reported no difference. `node scripts/seed.ts`, `node scripts/seed.ts --verify`, and `npm run audit:data` verified 120 restaurants, 3,000 dishes, and 40 supplied intents. No live Gemini, live weather, or hosted database calls were part of the run.
+
+All 19 protected SHA-256 hashes matched. The migration, evaluation evidence and dataset counts are unchanged. The scoped credential scan and `git diff --check` passed. The disposable cluster and test logs were removed after verification. PR #15 is suitable for owner review. Deployment, hosted group migrations, public HTTPS and MCP, SPA fallback, proxy streaming and pool load, Linux shutdown, live English and multilingual evaluation, microphone and speech playback, and Open-Meteo eligibility remain release gates.
+
+## P15-B2 checkout, lifecycle, shutdown, and readiness
+
+- **Expiry baseline.** A single-stage group confirmation sampled immediately before expiry returned `201` with the pre-fix compiled server. The regression injects the clock at authorization boundaries and uses real PostgreSQL transactions. It covers expiry at entry, expiry during single-stage and both high-value stages, group session expiry, unchanged baskets and invitations, no invalid credential consumption, and replay after expiry. This expiry test uses a clock boundary instead of holding a catalogue row until the real clock advances.
+- **Lifecycle baseline.** A controlled PostgreSQL lock on a placed order synchronized personal and participant tracking at the ACCEPTED transition. The pre-fix compiled server returned a 500 for one caller. Both paths now acquire the same `FOR NO KEY UPDATE` order lock after their existing advisory locks and re-read mutable state. The regression overlaps personal/SSE and group tracking, two participants, host tracking and cancellation, and independent personal orders. It checks final state, membership authorization, and event uniqueness. Bounded contention coverage does not prove deadlock freedom across arbitrary workloads.
+- **Shutdown and readiness.** The shutdown harness opens personal and group streams, queues an admission behind an order lock, starts drain, and checks retryable JSON errors and stream completion. The compiled entrypoint uses real SIGTERM on POSIX and a delivered Node SIGTERM event via IPC on Windows. Accepted chat checkout settlement uses the existing deterministic chat drain regression. Readiness covers seeded, empty, offline, four-migration, and missing-group-table schemas with the generic public error payload.
+- **Capacity.** Stream limits and poll intervals continue at their existing values. Every personal SSE lifecycle check now takes one extra order-lock query. At 64 streams on a five-second interval that adds about 13 SQL lock statements per second before event-driven checks. Group SSE still projects status through reads. This is a calculation and staging throughput remains unmeasured.
+
+Node 24.24.0 passed `npm run typecheck`, `npm run build`, and `npm run audit:data`. The targeted run used `node --test --test-reporter=spec <file>` sequentially. The chat file used `--test-name-pattern='drain rejects new turns'` to include only the accepted-checkout drain regression. **80 distinct tests passed, zero failed, and zero were skipped within the selection.**
+
+| Suite | Passed |
+|---|---:|
+| `tests/group-checkout.integration.ts` | 7 |
+| `tests/postgres.integration.ts` | 35 |
+| `tests/order-events.integration.ts` | 7 |
+| `tests/group.integration.ts` | 4 |
+| `tests/mcp.integration.ts` | 15 |
+| `tests/checkout.test.ts` | 3 |
+| `tests/order-events.test.ts` | 8 |
+| `tests/chat.integration.ts` (drain only) | 1 |
+
+The disposable PostgreSQL 18 release schema at `127.0.0.1:55439` passed `prisma migrate deploy`, `prisma migrate status`, and `prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code`. The migration ledger had seven completed rows and the diff reported zero drift. `node scripts/seed.ts` and `node scripts/seed.ts --verify` confirmed 120 restaurants and 3,000 dishes. All 23 protected SHA-256 hashes matched across P15-B1 application and tests, migrations, historical evidence, and original data. The scoped credential scan and `git diff --check` passed.
+
+## P15-B1 explicit Genie shopping restrictions
+
+On synchronized base `1b741676f21e38792b6f041be81c3fba49c649e3`, “I can't eat peanuts” produced no exclusion and “I have a sesame allergy” produced no unresolved flag. “Find dinner without peanuts, sesame” kept peanut while dropping sesame. “Do not spend more than 500” produced no total limit, so a ₹600 line passed with a ₹1,000 saved budget. “Find an eggetarian dinner” produced no task diet.
+
+Genie now extracts explicit allergy lists before applying the catalogue's existing canonical labels. A mixed list persists every recognized exclusion plus `unverified_allergy` in the active conversation. Genie explains the verification limit and blocks recommendations, additions, increases, and checkout progression while that flag applies. Restriction updates invalidate pending checkout prompts. An unrelated follow-up or a negated allergy statement cannot erase an existing restriction. Explicit restriction updates use the existing conversation contract.
+
+Explicit spending caps such as “Spend no more than ₹500” and “५०० रुपये से ज्यादा खर्च मत करना” set an inclusive cart-wide limit using integer INR. Discovery prices remain discovery filters. Explicit per-item wording sets the item-price limit. An unscoped “Keep it under ₹500” gets a clarification. The existing explicit budget-setting command retains its override behavior. Eggetarian task intent permits vegetarian and egg dishes under a nonveg profile and intersects with stricter saved diets.
+
+Coverage checks the original wording, negation, mixed lists, Hindi and Hinglish declarations, spending bounds, and diet intersection. PostgreSQL/MCP scenarios exercise persisted exclusions across discovery, selection, edits and checkout, blocked progression after a mixed declaration, below/exact/above ₹500 totals, replacements and corrective quantity changes, external cart edits before preview and approval, and catalogue-backed eggetarian filtering.
+
+The language grammar covers bounded forms. Catalogue labels establish listed allergens. The application makes no claims about ingredient absence or cross-contact.
+
+The first focused pass found that case 1's comma-separated dietary statement was being read as an extra list member. The extractor now separates first-person clauses, with a unit regression and the original case retained in the harness. Four additional synthetic signup accounts also exhausted the existing chat fixture's per-IP quota. The new tests use a separate loopback listener with the usual rate limiter.
+
+Final run on Node 24.24.0 used `node --test --test-reporter=spec <file>` sequentially. **89 distinct tests passed, zero failed, and two opt-in live Gemini tests skipped.**
+
+| Suite | Pass | Skip |
+|---|---:|---:|
+| `tests/genie-language.test.ts`, `tests/genie-hinglish.test.ts` | 19 | 0 |
+| `tests/policy.test.ts`, `tests/genie-preferences.test.ts`, `tests/context.test.ts` | 19 | 0 |
+| `tests/chat.integration.ts` | 24 | 1 |
+| `tests/genie.integration.ts` | 18 | 1 |
+| `tests/genie-hinglish.integration.ts` | 1 | 0 |
+| `evals/harness.test.ts` | 8 | 0 |
+
+The isolated PostgreSQL 18 cluster at `127.0.0.1:55439` applied all seven migrations in disposable schemas, checked schema drift, and seeded the original catalogue. The scripted evaluation harness verified guarded chat/MCP workflows and established course routing. `npm run typecheck`, `npm run build`, `npm run audit:data`, `git diff --check`, and the scoped tracked credential scan passed. SHA-256 matched for seven migration files, six historical evidence files, and six dataset files. This run used no hosted database or live provider. Full deterministic verification remains scheduled for P15-R and the live benchmark for P16.
+
 ## P14-R independent contextual recommendation review
 
 Independently reviewed `feat/contextual-recommendations` against `origin/main` (`20aa2602bb950d5d8c2e104afadfbba48099ce0e`, ancestor PR #13 `23a41a59a3aed6d94512711461fdff3566cb6568`). Used a fresh disposable PostgreSQL 18.3 cluster (`127.0.0.1:55439`) with zero hosted Neon access and zero live Gemini calls.
