@@ -167,10 +167,16 @@ export function parseAmountToken(raw: string): number | undefined {
 const amountPattern = `(?:(?:dedh|डेढ़|डेढ|dhai|ढाई)\\s+(?:sau|सौ)|(?:\\d{1,2}|${amountWordAlternation})\\s+(?:sau|सौ|hazaar|hajar|हज़ार|हजार)|\\d{1,10})`;
 const currencyPrefix = `(?:inr\\s*|₹\\s*|rs\\.?\\s*)?`;
 const currencySuffix = `(?:\\s*(?:rupaye|rupees?|rs\\.?|inr|रुपये|रुपए))?`;
+const rupees = currencyPrefix + '(' + amountPattern + ')(?![\\d.,]|\\s*(?:minutes?|mins?|मिनट)' + UB_END + ')' + currencySuffix;
+const ambiguousPrice = uRegex('^keep (?:it )?(?:under|below|within|at most)\\s+' + rupees + '\\??$');
+
+export function needsSpendingScope(text: string): boolean {
+  return ambiguousPrice.test(command(text));
+}
 
 const courseRequest = new RegExp(
   '^(?:(?:i want|i would like|i[’\']d like|find(?: me)?|show me|suggest|recommend|get me) )?' +
-  '(?:some |an? )?(?:jain |vegetarian |veg )?(desserts?|sweets|lunch|dinner|meals?)' +
+  '(?:some |an? )?(?:jain |vegetarian |veg |eggetarian )?(desserts?|sweets|lunch|dinner|meals?)' +
   '(?:\\s+(?:(?:without|no|avoid)\\s+(?:any\\s+)?(?:' + allergenNames + ')' +
   '|(?:under|within|up to|at most)\\s*' + currencyPrefix + '\\d{1,10}(?: rupees)?))*\\??$',
   'u'
@@ -180,7 +186,7 @@ const hindiCourseRequest = uRegex(
   '^(?:(?:mujhe|mere liye|kuch|मुझे|मेरे लिए|कुछ)\\s+)*' +
   '(?:(?:sirf|सिर्फ|केवल)\\s+)?' +
   '(?:' + currencyPrefix + amountPattern + currencySuffix + '\\s*(?:ke andar|se kam|se zyada nahi|se jyada nahi|tak(?:\\s+ka)?|के अंदर|से कम|से ज़्यादा नहीं|से ज्यादा नहीं|तक)\\s+)?' +
-  '(?:(?:jain|veg|vegetarian|shakahari|जैन|शाकाहारी|वेज)\\s+)?' +
+  '(?:(?:jain|veg|vegetarian|eggetarian|shakahari|जैन|शाकाहारी|वेज)\\s+)?' +
   '(?:(?:kuch|कुछ)\\s+)?' +
   '(meetha|mitha|mithai|dessert|sweets?|khana|khane|lunch|dinner|meal|मीठा|मिठाई|खाना|खाने)' +
   '(?:\\s+(?:ko|ke liye|chahiye|chaiye|bata|batao|suggest karo|suggest|recommend karo|dikhao|चाहिए|बताओ|बता|सुझाओ|दिखाओ))*' +
@@ -403,71 +409,85 @@ export function requestedDish(text: string) {
   return { name: candidate, quantity: counted ? quantity(counted[1]) : portions ? quantity(portions[2]) : hiQty };
 }
 
+const allergyListSeparator = uRegex(`\\s*(?:,\\s*(?:(?:and|or|aur|ya|और|या)\\s+)?|${UB_START}(?:and|or|aur|ya|और|या)${UB_END})\\s*`);
+const exclusionQualifier = uRegex(
+  `${UB_START}(?:under|within|up to|at most|please|so|but not|and i|and my|aur main|ke andar|se kam|tak|chahiye|batao|in\\s+\\d|के अंदर|से कम|तक|चाहिए|बताओ)${UB_END}`
+);
+const unverifiedIngredient = /^(?:sesame|til|तिल|onions?|garlic|pyaaz|pyaz|lahsun|lehsun|प्याज|प्याज़|लहसुन)$/u;
+const eggsWithoutMeat = /\beggs? (?:is|are) fine,?\s+(?:but\s+)?no meat (?:or|and) fish\b/u;
+const eggetarianRequest = /(?<!\bnot (?:an )?)(?<!\bno longer (?:an )?)(?<!\b(?:do not|don['’]t) want )\beggetarian\b/u;
+
+function allergyRestrictions(value: string) {
+  const allergens = new Set<string>();
+  let unverified = false;
+  const known = (part: string) => isKnownAllergen(resolveAllergen(part));
+  function addList(raw: string, declaration: boolean) {
+    const list = raw.split(exclusionQualifier, 1)[0].trim()
+      .replace(/^(?:any|all)\s+/u, '')
+      .replace(/\s+(?:ke|के)$/u, '');
+    const parts = list.split(allergyListSeparator).map(part => part.trim().replace(/^(?:no|any)\s+/u, '')).filter(Boolean);
+    // A food preference and a purchasing modifier are not allergy declarations.
+    const ingredients = parts.filter(part => !/^(?:spicy food|spicy dishes)$/u.test(part));
+    if (!declaration && !ingredients.some(part => known(part) || unverifiedIngredient.test(part))) return;
+    for (const part of ingredients) {
+      const label = resolveAllergen(part);
+      if (isKnownAllergen(label)) allergens.add(label);
+      else unverified = true;
+    }
+  }
+
+  for (const sentence of value.split(/[.!?;।]|(?:,\s*|\s+(?:and|but)\s+)(?=i (?:am|have|cannot|can['’]t)\b|i['’]m\b)/u)) {
+    // Match an entire list after a declaration or exclusion cue before canonicalizing its members.
+    const prefix = uRegex(
+      `(?:^|,\\s*|\\bi(?: am|'m|’m)\\s+)(?:(?:very|really|highly|severely|extremely|seriously|deathly|mildly)\\s+)?` +
+      `(?:allergic to|allerg(?:y|ens?)\\s*[:=]|allergy to)\\s+(.+)$`
+    ).exec(sentence.trim()) ??
+      /\bi (?:have (?:an? )?allerg(?:y|ies) to|can(?:not|'t|’t) eat)\s+(.+)$/u.exec(sentence);
+    if (prefix) {
+      addList(prefix[1], true);
+      continue;
+    }
+    const nominal = /\bi have (?:an? )?(.+?) allergy(?:$|,\s*|\s+and (?:i|want|need)\b)/u.exec(sentence);
+    if (nominal) addList(nominal[1], true);
+
+    const suffix = uRegex(`^\\s*(?:mujhe\\s+|मुझे\\s+)?(.+?)\\s+(?:se allergy(?: hai)?|से एलर्जी(?: है)?)${UB_END}`).exec(sentence);
+    if (suffix) {
+      // A preceding meal request can be separated from a Hindi allergy declaration by a comma.
+      const list = suffix[1].replace(/^(?:.*?(?:khana|chahiye|खाना|चाहिए)\s*,\s*)(?:mujhe\s+|मुझे\s+)?/u, '');
+      addList(list, true);
+      continue;
+    }
+
+    const exclusion = uRegex(
+      `${UB_START}(no|without|avoid|bina|बिना|i don['’]t want|don['’]t add)\\s+(.+)$`
+    ).exec(sentence);
+    if (exclusion) addList(exclusion[2], /^(?:bina|बिना)$/u.test(exclusion[1]));
+
+    const shortExclusion = uRegex(
+      `${UB_START}(${allergenNames}|sesame|til|तिल)[ -]free${UB_END}`, 'gu'
+    );
+    for (const match of sentence.matchAll(shortExclusion)) addList(match[1], true);
+
+    const namedExclusion = uRegex(
+      `(?:^|,\\s*)(?:mujhe\\s+|मुझे\\s+)?([^,]+?)\\s+(?:are not safe for me|(?:bhi\\s+)?(?:nahi|nahin|nai|नहीं|नही)(?:\\s+(?:chahiye|kha sakta|kha sakti|चाहिए))?)${UB_END}`, 'gu'
+    );
+    for (const match of sentence.trim().matchAll(namedExclusion)) addList(match[1], /are not safe for me/u.test(match[0]));
+    const shortAllergy = uRegex(`^\\s*(${allergenNames})\\s+allergy${UB_END}`).exec(sentence);
+    if (shortAllergy) addList(shortAllergy[1], true);
+  }
+  return { allergens: [...allergens], unverified };
+}
+
 export function unsupportedAllergy(text: string): boolean {
-  const value = normalizeDigits(text.normalize('NFKC')).toLowerCase();
-  const entry = uRegex(`^(?:${allergenNames})$`, 'iu');
-  // English declarations
-  const enDeclaration = /\b(?:allergic to|allerg(?:y|ens)\s*[:=]|allergy to)\s+([^.!?;।]+)/iu.exec(value)?.[1]
-    ?? uRegex(`\\b(?:no|without|avoid)\\s+((?:${allergenNames})${UB_END}[^.!?;।]*\\b(?:and|or|aur|ya)\\b[^.!?;।]+)`, 'iu').exec(value)?.[1];
-  if (enDeclaration) {
-    const list = enDeclaration.split(/\b(?:under|within|please|so|and i|and my|aur main)\b/iu)[0];
-    if (list.split(/(?:,|\band\b|\bor\b|\baur\b|\bya\b|और|या)/iu).some(part => {
-      const cleaned = part.trim().replace(/\s+(?:ke|se|allergy|hai|चाहिए|नहीं)$/iu, '').trim();
-      return cleaned && !entry.test(cleaned);
-    })) return true;
-  }
-  // Hindi / Hinglish: "<X> se allergy hai", "<X> से एलर्जी है", "bina <X> ke", "बिना <X> के"
-  const hiAllergy = uRegex(`(?:mujhe\\s+|मुझे\\s+)?([^.!?;।,]+?(?:(?:,|\\s+(?:aur|ya|and|or|और|या))\\s*[^.!?;।,]+?)*)\\s+(?:se\\s+allergy(?:\\s+hai)?|से\\s+एलर्जी(?:\\s+है)?)`, 'iu').exec(value)?.[1];
-  if (hiAllergy) {
-    // When preceded by an unrelated clause (e.g. "300 ke andar jain khana, moongfali se allergy hai"),
-    // inspect only the trailing allergen list starting from the last clause separator when it contains a known allergen.
-    const clauses = hiAllergy.split(/,/).map(s => s.trim()).filter(Boolean);
-    const candidate = clauses.length > 1 && clauses.slice(0, -1).every(c => !entry.test(c.replace(/^(?:mujhe|मुझे)\s+/iu, '').trim()))
-      ? clauses.at(-1)!
-      : hiAllergy;
-    const parts = candidate.split(/(?:,|\baur\b|\bya\b|\band\b|\bor\b|और|या)/iu);
-    if (parts.some(part => {
-      const cleaned = part.trim().replace(/^(?:mujhe|मुझे)\s+/iu, '').trim();
-      return cleaned && !entry.test(cleaned);
-    })) return true;
-  }
-  // Unverified ingredient exclusions such as onion/garlic ("pyaaz", "lahsun", "onion", "garlic", "प्याज", "लहसुन")
-  // must NOT be silently mapped to Jain or silently dropped.
-  if (uRegex(`${UB_START}(?:pyaaz|pyaz|lahsun|lehsun|onion|garlic|प्याज|प्याज़|लहसुन)${UB_END}`, 'iu').test(value)) {
-    return true;
-  }
-  // Check "bina X ke" when X is not a known allergen
-  const bina = uRegex(`(?:bina|बिना)\\s+([^.!?;।]+?)(?:\\s+(?:ke|के|chahiye|चाहिए))?(?:[.!?;।]|$)`, 'iu').exec(value)?.[1];
-  if (bina) {
-    const list = bina.split(uRegex(`${UB_START}(?:under|within|ke andar|se kam|tak|please|chahiye|batao|के अंदर|से कम|तक|चाहिए|बताओ)${UB_END}`, 'iu'))[0];
-    if (list.split(/(?:,|\baur\b|\bya\b|\band\b|\bor\b|और|या)/iu).some(part => {
-      const cleaned = part.trim().replace(/\s+(?:ke|के)$/iu, '').trim();
-      return cleaned && !entry.test(cleaned);
-    })) return true;
-  }
-  return false;
+  return allergyRestrictions(command(text)).unverified;
 }
 
 export function shoppingFromText(text: string, current: ShoppingConstraints): ShoppingConstraints {
   const value = command(text);
   const next = { ...current };
-  const declared = new Set(current.allergens);
-  // Only recognized catalogue labels can be materialized as hard constraints.
-  const allergenRegex = uRegex(
-    `(?:(?:${UB_START}(?:no|without|avoid|allergic to|allergy to|bina|बिना)|allergens?\\s*[:=])\\s+(?:any\\s+)?(?:${allergenNames})` +
-    `(?:\\s*(?:,\\s*(?:(?:and|or|aur|ya|और|या)\\s+)?|(?:and|or|aur|ya|और|या)\\s+)(?:${allergenNames}))*` +
-    `|${UB_START}(?:${allergenNames})(?:[ -]free|\\s+allergy|\\s+se\\s+allergy|\\s+(?:bhi\\s+)?(?:nahi|nahin|nai|नहीं|नही)(?:\\s+(?:chahiye|चाहिए))?|\\s+से\\s+एलर्जी)${UB_END}` +
-    `|${UB_START}(?:${allergenNames})(?:\\s*(?:,|aur|ya|and|or|और|या)\\s*(?:${allergenNames}))+\\s+(?:se\\s+allergy|(?:bhi\\s+)?(?:nahi|nahin|nai|नहीं|नही)(?:\\s+(?:chahiye|चाहिए))?|से\\s+एलर्जी)${UB_END})`,
-    'gu'
-  );
-  const wordRegex = uRegex(`${UB_START}(?:${allergenNames})${UB_END}`, 'gu');
-  for (const phrase of value.matchAll(allergenRegex)) {
-    for (const word of phrase[0].match(wordRegex) ?? []) {
-      const label = resolveAllergen(word);
-      if (isKnownAllergen(label)) declared.add(label);
-    }
-  }
-  if (declared.size) next.allergens = [...declared];
+  const restriction = allergyRestrictions(value);
+  if (restriction.allergens.length) next.allergens = [...new Set([...current.allergens ?? [], ...restriction.allergens])];
+  if (restriction.unverified) next.unverified_allergy = true;
 
   // Dietary restrictions (English, Hinglish, Devanagari)
   const strippedNonVeg = value.replace(/\bnon[ -]?veg(?:etarian)?\b|नॉन[ -]?वेज/gu, '');
@@ -476,7 +496,9 @@ export function shoppingFromText(text: string, current: ShoppingConstraints): Sh
     ? 'jain'
     : (noNonVeg || uRegex(`${UB_START}(?:vegetarian|veg|shakahari|शाकाहारी|वेज)${UB_END}`).test(strippedNonVeg))
       ? 'veg'
-      : undefined;
+      : eggetarianRequest.test(value) || eggsWithoutMeat.test(value)
+        ? 'eggetarian'
+        : undefined;
   if (requestedDiet && diets.indexOf(requestedDiet) < diets.indexOf(current.diet ?? 'nonveg')) next.diet = requestedDiet;
 
   // Budgets (English, Hinglish, Devanagari digits, bounded Hindi number phrases)
@@ -485,13 +507,24 @@ export function shoppingFromText(text: string, current: ShoppingConstraints): Sh
     `|(?:my |the )?(?:shopping|cart|total) budget (?:to |is )?` +
     `|(?:mera |मेरा )?(?:budget|बजट) (?:is |hai |है )?)${currencyPrefix}(${amountPattern})${currencySuffix}(?:\\s+(?:hai|kar do|kardo|karo|है|कर दो|करो))?$`
   ).exec(value);
-  const priceEn = uRegex(
+  const totalEn = uRegex(
+    UB_START + "(?:(?:do not|don['’]t) spend more than|spend no more than|" +
+    '(?:keep (?:the )?(?:whole order|entire order|order total|cart total|order|total)|(?:the )?(?:whole|entire) order must cost) (?:under|below|at most)|' +
+    'maximum total spend (?:is|of))\\s+' + rupees
+  ).exec(value);
+  const totalHi = uRegex(
+    '(?:(?:total|कुल)\\s+' + rupees + '\\s+(?:ke andar rakhna|के अंदर रखना)|' +
+    rupees + '\\s+(?:(?:se zyada|se jyada) kharch mat karna|से (?:ज़्यादा|ज्यादा) खर्च मत करना))' + UB_END
+  ).exec(value);
+  const totalAmount = totalEn?.[1] ?? totalHi?.[1] ?? totalHi?.[2];
+  const itemPrice = uRegex(UB_START + 'each item should cost (?:less than|under|at most)\\s+' + rupees).exec(value);
+  const priceEn = ambiguousPrice.test(value) ? null : uRegex(
     `${UB_START}(?:under|within|up to|at most)\\s*${currencyPrefix}(${amountPattern})(?![\\d.,]|\\s*(?:minutes?|mins?|मिनट))`
   ).exec(value);
   const priceHi = uRegex(
     `${currencyPrefix}(${amountPattern})${currencySuffix}\\s*(?:ke andar|se kam|se zyada nahi|se jyada nahi|tak(?:\\s+ka)?|each|per\\s+(?:dish|item)|har\\s+dish|के अंदर|से कम|से ज़्यादा नहीं|से ज्यादा नहीं|तक|प्रत्येक)(?![\\d.,]|\\s*(?:minutes?|mins?|मिनट))`
   ).exec(value);
-  const rawLimit = explicitBudget?.[1] ?? priceEn?.[1] ?? priceHi?.[1];
+  const rawLimit = explicitBudget?.[1] ?? totalAmount ?? itemPrice?.[1] ?? priceEn?.[1] ?? priceHi?.[1];
   const parsedAmount = rawLimit ? parseAmountToken(rawLimit) : undefined;
   const limit = parsedAmount !== undefined ? budget.safeParse(parsedAmount) : undefined;
   if (limit?.success) {
@@ -499,7 +532,8 @@ export function shoppingFromText(text: string, current: ShoppingConstraints): Sh
       next.shopping_budget = limit.data;
       delete next.total_limit;
     }
-    else if (uRegex(`${UB_START}(?:each|per (?:dish|item)|har dish|प्रत्येक)${UB_END}`).test(value)) next.max_dish_price = limit.data;
+    else if (totalAmount !== undefined) next.total_limit = Math.min(current.total_limit ?? limit.data, limit.data);
+    else if (itemPrice || uRegex(`${UB_START}(?:each|per (?:dish|item)|har dish|प्रत्येक)${UB_END}`).test(value)) next.max_dish_price = limit.data;
     else if (uRegex(`${UB_START}(?:in total|whole cart|entire order|poora cart|poore order|कुल|add karo|jod do|जोड़ दो|order karo|ऑर्डर करो)${UB_END}`).test(value) || /^(?:order|buy|add|get me)\b/.test(value) ||
       (!/^(?:find|show|search|suggest|recommend|list)\b/.test(value) && uRegex(`${UB_START}(?:lunch|dinner|breakfast|meal|dessert)${UB_END}`).test(value))) {
       next.total_limit = Math.min(current.total_limit ?? limit.data, limit.data);
@@ -511,6 +545,7 @@ export function shoppingFromText(text: string, current: ShoppingConstraints): Sh
   if (eta) next.max_eta_minutes = Number(eta[1] ?? eta[2]);
 
   if (uRegex(`${UB_START}(?:spicy|teekha|tikha|तीखा)${UB_END}`).test(value) &&
+    !/\bcan(?:not|'t|’t) eat spicy\b/u.test(value) &&
     !uRegex(`(?:not|less|no|kam|कम|नहीं)\\s+(?:spicy|teekha|tikha|तीखा)`).test(value)) {
     next.min_spice = 3;
   }

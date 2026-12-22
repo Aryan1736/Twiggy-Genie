@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { readdirSync, readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -100,6 +101,12 @@ async function issue(profile: ProfileInput = baseProfile, send = request) {
   return { Authorization: 'Bearer ' + body.token as string };
 }
 
+const unavailableHealth = { error: { code: 'SERVICE_UNAVAILABLE', message: 'Service unavailable.' } };
+
+test('health rejects a fully migrated but empty catalogue', async () => {
+  assert.deepEqual(await expectError(await request('/health'), 503, 'SERVICE_UNAVAILABLE'), unavailableHealth);
+});
+
 test('migration and two seed runs preserve every row and every competition ID', async () => {
   const catalogue = await loadCatalogue();
   assert.deepEqual(await seedCatalogue(db, catalogue), { restaurants: 120, dishes: 3000 });
@@ -125,7 +132,7 @@ test('health reflects a real working connection and an unreachable database', as
   const offlineDb = createDb(url.href);
   const offlineApi = await listen(createApp(offlineDb, config, () => undefined));
   try {
-    await expectError(await fetch(offlineApi.origin + '/health'), 503, 'SERVICE_UNAVAILABLE');
+    assert.deepEqual(await expectError(await fetch(offlineApi.origin + '/health'), 503, 'SERVICE_UNAVAILABLE'), unavailableHealth);
   } finally {
     await offlineApi.close();
     await offlineDb.$disconnect();
@@ -143,6 +150,45 @@ test('health rejects a reachable database without the configured catalogue schem
     await unmigratedApi.close();
     await unmigratedDb.$disconnect();
   }
+});
+
+test('health rejects the seeded four-migration schema and a missing group table', { timeout: 45_000 }, async () => {
+  const legacySchema = schema + '_legacy';
+  const url = new URL(target);
+  url.searchParams.set('schema', legacySchema);
+  const legacyDb = createDb(url.href);
+  await db.$executeRawUnsafe('CREATE SCHEMA "' + legacySchema + '"');
+  try {
+    const directory = new URL('../prisma/migrations/', import.meta.url);
+    const names = readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory())
+      .map(entry => entry.name).sort().slice(0, 4);
+    assert.equal(names.length, 4);
+    for (const name of names) {
+      const sql = readFileSync(new URL(name + '/migration.sql', directory), 'utf8');
+      execFileSync(process.execPath, [fileURLToPath(prismaCli), 'db', 'execute', '--stdin'], {
+        env: { ...process.env, DATABASE_URL: url.href, DATABASE_URL_UNPOOLED: url.href },
+        input: 'SET search_path TO "' + legacySchema + '";\n' + sql, stdio: ['pipe', 'ignore', 'pipe'], timeout: 10_000
+      });
+    }
+    await seedCatalogue(legacyDb, await loadCatalogue());
+    const legacyApi = await listen(createApp(legacyDb, config, () => undefined));
+    try {
+      assert.deepEqual(await expectError(await fetch(legacyApi.origin + '/health'), 503, 'SERVICE_UNAVAILABLE'), unavailableHealth);
+    } finally {
+      await legacyApi.close();
+    }
+  } finally {
+    await legacyDb.$disconnect();
+    await db.$executeRawUnsafe('DROP SCHEMA "' + legacySchema + '" CASCADE');
+  }
+
+  await db.$executeRawUnsafe('ALTER TABLE "' + schema + '"."GroupOrderContribution" RENAME TO "HiddenGroupContribution"');
+  try {
+    assert.deepEqual(await expectError(await request('/health'), 503, 'SERVICE_UNAVAILABLE'), unavailableHealth);
+  } finally {
+    await db.$executeRawUnsafe('ALTER TABLE "' + schema + '"."HiddenGroupContribution" RENAME TO "GroupOrderContribution"');
+  }
+  assert.equal((await request('/health')).status, 200);
 });
 
 test('signup, profile update, login rejection, login and logout use persisted cookie sessions', async () => {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mutationIntent, shoppingFromText, simpleCourseRequest, unsupportedAllergy, wantsPreview } from '../server/genie/language.ts';
+import { mutationIntent, needsSpendingScope, shoppingFromText, simpleCourseRequest, unsupportedAllergy, wantsPreview } from '../server/genie/language.ts';
+import { shoppingPolicy } from '../server/genie/shopping.ts';
 import { redact } from '../server/genie/redaction.ts';
 
 test('only unambiguous course requests with supported qualifiers bypass model search', () => {
@@ -64,4 +65,83 @@ test('bounded follow-ups recognize exact conversational actions without authoriz
   assert.equal(mutationIntent('Add two of those?'), undefined);
   assert.equal(mutationIntent('Keep everything else the same.'), undefined);
   assert(wantsPreview('Order this.'));
+});
+test('explicit allergy lists persist their known labels and fail closed for unknown labels', () => {
+  const cases = [
+    ["I can't eat peanuts.", ['peanut'], false],
+    ['I cannot eat peanuts.', ['peanut'], false],
+    ["I'm allergic to peanuts.", ['peanut'], false],
+    ["I'm severely allergic to peanuts.", ['peanut'], false],
+    ['I am highly allergic to sesame.', [], true],
+    ['I have a peanut allergy.', ['peanut'], false],
+    ['I have a sesame allergy.', [], true],
+    ['No peanuts or dairy.', ['peanut', 'dairy'], false],
+    ['No peanuts, I am vegetarian.', ['peanut'], false],
+    ['Find dinner without peanuts, sesame.', ['peanut'], true],
+    ['I am allergic to peanuts, dairy and sesame.', ['peanut', 'dairy'], true],
+    ['Avoid peanuts and soy.', ['peanut', 'soy'], false],
+    ['Peanut-free food.', ['peanut'], false],
+    ['I have an allergy to peanuts and sesame.', ['peanut'], true],
+    ['Peanuts are not safe for me.', ['peanut'], false],
+    ['Mujhe moongfali se allergy hai.', ['peanut'], false],
+    ['Moongfali nahi kha sakta.', ['peanut'], false],
+    ['Peanut nahi, dairy bhi nahi.', ['peanut', 'dairy'], false],
+    ['मुझे मूंगफली से एलर्जी है।', ['peanut'], false],
+    ['मुझे तिल से एलर्जी है।', [], true],
+    ["I can't eat peanuts and I'm allergic to sesame.", ['peanut'], true],
+    ["I don't want peanuts.", ['peanut'], false],
+    ["Don't add peanuts.", ['peanut'], false]
+  ] as const;
+  for (const [text, labels, unverified] of cases) {
+    const policy = shoppingFromText(text, {});
+    assert.deepEqual(policy.allergens ?? [], labels, text);
+    assert.equal(Boolean(policy.unverified_allergy), unverified, text);
+  }
+  for (const text of ['I want peanut chutney.', 'Does this dish contain peanuts?', 'I like peanuts.',
+    'My friend likes peanuts.', 'I am not allergic to peanuts.', 'I cannot eat spicy food.']) {
+    assert.deepEqual(shoppingFromText(text, {}), {}, text);
+  }
+  const policy = shoppingFromText('No peanuts, sesame.', { allergens: ['dairy'] });
+  assert.deepEqual(shoppingFromText("I'm not severely allergic to peanuts. Find dinner.", {}), {});
+  assert.deepEqual(shoppingFromText("I'm not severely allergic to peanuts. Find dinner.", policy),
+    { allergens: ['dairy', 'peanut'], unverified_allergy: true });
+});
+
+test('explicit maximum spend narrows the whole cart without promoting discovery limits', () => {
+  for (const text of ['Do not spend more than 500.', "Don't spend more than ₹500.", 'Spend no more than 500 rupees.',
+    'Keep the total under ₹500.', 'The entire order must cost at most ₹500.', 'Maximum total spend is ₹500.',
+    '500 se zyada kharch mat karna.', 'Total 500 ke andar rakhna.', '५०० रुपये से ज्यादा खर्च मत करना।',
+    'Keep the whole order under ₹500.']) {
+    assert.deepEqual(shoppingFromText(text, {}), { total_limit: 500 }, text);
+    assert.equal(mutationIntent(text), undefined, text);
+    assert.equal(wantsPreview(text), false, text);
+  }
+  const saved = { city: 'Bengaluru', diet: 'nonveg' as const, allergens: [], budget: 1000 };
+  const policy = shoppingPolicy(saved, shoppingFromText('Do not spend more than 500.', {}));
+  assert.equal(policy.rules.ceiling, 500);
+  assert.equal(shoppingPolicy({ ...saved, budget: 400 }, { total_limit: 500 }).rules.ceiling, 400);
+  assert.deepEqual(shoppingFromText('My total budget is ₹500.', {}), { shopping_budget: 500 });
+  assert.deepEqual(shoppingFromText('Find dishes under ₹200.', {}), { discovery_budget: 200 });
+  assert.deepEqual(shoppingFromText('Show restaurants with meals under ₹300.', {}), { discovery_budget: 300 });
+  assert.deepEqual(shoppingFromText('Each item should cost less than ₹150.', {}), { max_dish_price: 150 });
+  assert.deepEqual(shoppingFromText('Keep it under ₹500.', {}), {});
+  assert.deepEqual(shoppingFromText('Keep the total under 30 minutes.', {}), { max_eta_minutes: 30 });
+  assert.equal(needsSpendingScope('Keep it under 30 minutes.'), false);
+  assert.deepEqual(shoppingFromText('Maximum total spend is 2147483647.', {}), { total_limit: 2147483647 });
+  assert.deepEqual(shoppingFromText('Maximum total spend is 2147483648.', {}), {});
+  assert.deepEqual(shoppingFromText('Maximum total spend is 500.50.', {}), {});
+});
+
+test('eggetarian requests narrow the saved diet and persist across follow-ups', () => {
+  assert.deepEqual(shoppingFromText('I am not eggetarian.', {}), {});
+  assert.deepEqual(shoppingFromText('I am not eggetarian.', { diet: 'eggetarian' }), { diet: 'eggetarian' });
+  for (const text of ['Find an eggetarian dinner.', 'I want eggetarian food.', 'Eggetarian meals under ₹300.',
+    'Egg is fine, but no meat or fish.', 'Eggetarian khana chahiye.']) {
+    const task = shoppingFromText(text, {});
+    assert.equal(task.diet, 'eggetarian', text);
+    assert.equal(shoppingFromText('Find another option.', task).diet, task.diet);
+    for (const [diet, expected] of [['nonveg', 'eggetarian'], ['eggetarian', 'eggetarian'], ['veg', 'veg'], ['jain', 'jain']] as const) {
+      assert.equal(shoppingPolicy({ city: 'Bengaluru', diet, allergens: [] }, task).filters.diet, expected);
+    }
+  }
 });

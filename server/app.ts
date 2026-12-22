@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { hostHeaderValidation } from '@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js';
-import type { PrismaClient } from './generated/prisma/client.ts';
+import { Prisma, type PrismaClient } from './generated/prisma/client.ts';
+import { databaseSchema } from './db.ts';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -50,6 +51,7 @@ export function createApp(db: PrismaClient, config: Config, log = console.info, 
   const groupEvents = createGroupEvents(db, auth, clock, groupEventsOptions);
   app.locals.closeOrderStreams = orderEvents.closeAll;
   app.locals.closeGroupStreams = groupEvents.closeAll;
+  let draining = false;
 
   app.disable('x-powered-by');
   app.set('trust proxy', config.TRUST_PROXY_HOPS || false);
@@ -95,15 +97,27 @@ export function createApp(db: PrismaClient, config: Config, log = console.info, 
 
   app.get('/health', async (_req, res) => {
     try {
-      await Promise.all([
-        db.restaurant.findFirst({ select: { id: true } }),
-        db.cart.findFirst({ select: { id: true } }),
-        db.order.findFirst({ select: { id: true } })
-      ]);
-      res.json({ status: 'ok' });
+      if (!draining) {
+        const schema = databaseSchema(db);
+        const catalogue = Prisma.raw('"' + schema.replaceAll('"', '""') + '"');
+        const [result] = await db.$queryRaw<{ ready: boolean }[]>`
+          SELECT EXISTS (
+            SELECT 1 FROM ${catalogue}."Restaurant" r
+            JOIN ${catalogue}."Dish" d ON d.restaurant_id = r.id
+            WHERE r.is_open
+          ) AND NOT EXISTS (
+            SELECT 1 FROM unnest(ARRAY[${Prisma.join(Object.values(Prisma.ModelName))}]::text[]) AS model(name)
+            WHERE to_regclass(format('%I.%I', ${schema}::text, model.name)) IS NULL
+          ) AS ready`;
+        if (result?.ready && !draining) {
+          res.json({ status: 'ok' });
+          return;
+        }
+      }
     } catch {
-      res.status(503).json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'Database unavailable.' } });
+      // Use the same public response for an unavailable database or an incomplete schema.
     }
+    res.status(503).json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'Service unavailable.' } });
   });
 
   app.post('/api/auth/signup', loginLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
@@ -122,6 +136,12 @@ export function createApp(db: PrismaClient, config: Config, log = console.info, 
   });
   const chat = createChatApi(createGenie(db, config, { clock, ...genieOptions }), protectBrowserWrite, jsonOnly, json);
   app.locals.drainChat = chat.drain;
+  app.locals.drain = () => {
+    draining = true;
+    orderEvents.drain();
+    groupEvents.drain();
+    return chat.drain();
+  };
   app.use('/api/genie', limitRequests(240), chat.router);
   app.route('/mcp')
     .all(limitRequests(1200), (req, res, next) => {

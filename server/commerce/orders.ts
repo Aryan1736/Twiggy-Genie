@@ -1,6 +1,7 @@
 import { orderId } from '../../shared/checkout.ts';
 import { ApiError } from '../errors.ts';
-import type { Prisma, PrismaClient } from '../generated/prisma/client.ts';
+import { databaseSchema } from '../db.ts';
+import { Prisma, type PrismaClient } from '../generated/prisma/client.ts';
 import { dueEvents, nextTransitionAt, systemClock, type Clock } from './lifecycle.ts';
 import { withUserWrite } from './user-transaction.ts';
 
@@ -21,7 +22,7 @@ export function onOrderChanged(id: string, listener: () => void) {
   };
 }
 
-function notifyOrderChanged(id: string) {
+export function notifyOrderChanged(id: string) {
   const listeners = orderChangeListeners.get(id);
   if (!listeners) return;
   for (const listener of [...listeners]) listener();
@@ -47,22 +48,32 @@ export function orderSnapshot(order: Prisma.OrderGetPayload<{ include: typeof or
   };
 }
 
-async function advanceOrder(tx: Prisma.TransactionClient, userId: string, id: string, now: Date) {
-  const order = await tx.order.findUnique({ where: { id, user_id: userId }, include: orderDetails });
+export async function advanceOrder<Include extends Prisma.OrderInclude>(
+  db: PrismaClient, tx: Prisma.TransactionClient, ownerId: string, id: string, clock: Clock, include: Include
+) {
+  // Acquire this last, after authorization and any user/group advisory locks.
+  const schema = Prisma.raw('"' + databaseSchema(db).replaceAll('"', '""') + '"');
+  const [locked] = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM ${schema}."Order"
+    WHERE id = ${id}::uuid AND user_id = ${ownerId}::uuid
+    FOR NO KEY UPDATE`;
+  if (!locked) throw new ApiError(404, 'NOT_FOUND', 'Order not found.');
+  const order = await tx.order.findUnique({ where: { id }, include });
   if (!order) throw new ApiError(404, 'NOT_FOUND', 'Order not found.');
+  const now = clock();
   const pending = dueEvents(order, now);
   const last = pending.at(-1);
-  if (!last) return { order, advanced: false };
+  if (!last) return { order, advanced: false, now };
   const updated = await tx.order.update({ where: { id }, data: {
     status: last.status, events: { createMany: { data: pending } }
-  }, include: orderDetails });
-  return { order: updated, advanced: true };
+  }, include });
+  return { order: updated, advanced: true, now };
 }
 
 export async function trackOrderWithSchedule(db: PrismaClient, userId: string, input: unknown, clock: Clock = systemClock) {
   const id = orderId.parse(input);
   const result = await withUserWrite(db, userId, async tx => {
-    const { order, advanced } = await advanceOrder(tx, userId, id, clock());
+    const { order, advanced } = await advanceOrder(db, tx, userId, id, clock, orderDetails);
     return { snapshot: orderSnapshot(order), nextDueAt: nextTransitionAt(order), advanced };
   });
   if (result.advanced) notifyOrderChanged(id);
@@ -76,8 +87,7 @@ export async function trackOrder(db: PrismaClient, userId: string, input: unknow
 export async function cancelOrder(db: PrismaClient, userId: string, input: unknown, clock: Clock = systemClock) {
   const id = orderId.parse(input);
   const result = await withUserWrite(db, userId, async tx => {
-    const now = clock();
-    const { order, advanced } = await advanceOrder(tx, userId, id, now);
+    const { order, advanced, now } = await advanceOrder(db, tx, userId, id, clock, orderDetails);
     if (order.status === 'CANCELLED') return { snapshot: orderSnapshot(order), changed: advanced };
     if (order.status === 'OUT_FOR_DELIVERY' || order.status === 'DELIVERED') {
       return { snapshot: null, changed: advanced };

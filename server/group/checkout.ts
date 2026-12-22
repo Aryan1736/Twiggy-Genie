@@ -12,8 +12,8 @@ import {
   resolveDeliveryAddress,
   stalePreview
 } from '../commerce/checkout.ts';
-import { dueEvents, scheduleOrder, systemClock, type Clock } from '../commerce/lifecycle.ts';
-import { cancelOrder } from '../commerce/orders.ts';
+import { scheduleOrder, systemClock, type Clock } from '../commerce/lifecycle.ts';
+import { advanceOrder, cancelOrder, notifyOrderChanged } from '../commerce/orders.ts';
 import { createCredential, digest } from '../credentials.ts';
 import { databaseSchema } from '../db.ts';
 import { etaMinutes, reviewTotal } from '../domain/policy.ts';
@@ -253,7 +253,7 @@ export function createGroupCheckoutService(db: PrismaClient, clock: Clock = syst
       const presentedDigest = digest(confirmation_id);
 
       const outcome = await withMultiUserAndGroupWrite(db, id, async tx => {
-        const now = clock();
+        const startedAt = clock();
         const groupMeta = await tx.groupOrderSession.findUnique({
           where: { id },
           include: { members: { where: { status: 'ACTIVE', user_id: hostUserId } } }
@@ -280,16 +280,22 @@ export function createGroupCheckoutService(db: PrismaClient, clock: Clock = syst
             confirmation.order_id ? { order_id: confirmation.order_id } : undefined
           );
         }
-        checkConfirmationWindow(confirmation, now);
+        checkConfirmationWindow(confirmation, startedAt);
 
         const existingOrder = await tx.order.findUnique({ where: { group_id: id }, select: { id: true } });
         if (existingOrder) {
           throw new ApiError(409, 'GROUP_CLOSED', 'Group order has already been placed.');
         }
 
-        const checked = await validateGroupCheckout(tx, id, hostUserId, now);
+        const checked = await validateGroupCheckout(tx, id, hostUserId, startedAt);
         if (checked.group.revision !== confirmation.group_revision || checked.snapshot !== confirmation.snapshot) {
           throw stalePreview();
+        }
+
+        const now = clock();
+        checkConfirmationWindow(confirmation, now);
+        if (checked.group.expires_at <= now) {
+          throw new ApiError(409, 'GROUP_CLOSED', 'Group has expired.');
         }
 
         if (checked.confirmations === 2 && confirmation.stage === 1) {
@@ -399,31 +405,24 @@ export function createGroupCheckoutService(db: PrismaClient, clock: Clock = syst
 
     async getGroupOrder(userId: string, rawGroupId: unknown): Promise<GroupOrderSnapshot> {
       const id = groupIdSchema.parse(rawGroupId);
-      return withUserAndGroupWrite(db, userId, id, async tx => {
+      const result = await withUserAndGroupWrite(db, userId, id, async tx => {
         const group = await tx.groupOrderSession.findUnique({
           where: { id },
-          include: {
-            members: { where: { status: 'ACTIVE', user_id: userId } },
-            order: { include: groupOrderInclude }
+          select: {
+            host_id: true,
+            members: { where: { status: 'ACTIVE', user_id: userId }, select: { role: true } },
+            order: { select: { id: true } }
           }
         });
         if (!group || group.members.length === 0) throw new ApiError(404, 'NOT_FOUND', 'Group not found.');
         if (!group.order) throw new ApiError(404, 'NOT_FOUND', 'No order has been placed for this group.');
 
-        const now = clock();
-        const pending = dueEvents(group.order, now);
-        const last = pending.at(-1);
-        const currentOrder = last
-          ? await tx.order.update({
-            where: { id: group.order.id },
-            data: { status: last.status, events: { createMany: { data: pending } } },
-            include: groupOrderInclude
-          })
-          : group.order;
-
+        const { order, advanced } = await advanceOrder(db, tx, group.host_id, group.order.id, clock, groupOrderInclude);
         const isHost = group.host_id === userId && group.members[0].role === 'HOST';
-        return toGroupOrderSnapshot(currentOrder, isHost);
+        return { snapshot: toGroupOrderSnapshot(order, isHost), advanced };
       });
+      if (result.advanced) notifyOrderChanged(result.snapshot.id);
+      return result.snapshot;
     },
 
     async cancelGroupOrder(userId: string, rawGroupId: unknown): Promise<GroupOrderSnapshot> {
