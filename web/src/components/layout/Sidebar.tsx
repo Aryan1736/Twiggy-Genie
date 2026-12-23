@@ -28,6 +28,7 @@ export interface SidebarProps {
   hasMoreConversations?: boolean;
   profile: ProfileDto;
   showMascot?: boolean;
+  unreadOrders?: boolean;
   onNewCraving: () => void;
   onNavigate: (section: NavSection) => void;
   onSelectConversation: (id: string) => void;
@@ -43,6 +44,7 @@ export function Sidebar({
   hasMoreConversations = false,
   profile,
   showMascot = true,
+  unreadOrders = false,
   onNewCraving,
   onNavigate,
   onSelectConversation,
@@ -100,6 +102,7 @@ export function Sidebar({
         >
           <Package size={20} strokeWidth={2.1} aria-hidden="true" />
           <span className="nav-item-label">Orders</span>
+          {unreadOrders && <span className="nav-unread-dot" aria-label="Order update available" />}
         </button>
       </nav>
 

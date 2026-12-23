@@ -36,6 +36,8 @@ export interface ActiveChatViewProps {
   onConfirmPreview: (preview: PreviewDisplayDto) => void;
   onRejectPreview: (preview: PreviewDisplayDto) => void;
   onRequestFreshReview: () => void;
+  onClearBasket?: () => Promise<void> | void;
+  onUseDemoAddress?: () => Promise<void>;
   onRecoverPlacement: (previewId: string) => void;
   onRefreshOrder: (orderId: string) => void;
   onCancelOrder: (orderId: string) => void;
@@ -66,6 +68,8 @@ export function ActiveChatView({
   onConfirmPreview,
   onRejectPreview,
   onRequestFreshReview,
+  onClearBasket,
+  onUseDemoAddress,
   onRecoverPlacement,
   onRefreshOrder,
   onCancelOrder,
@@ -101,6 +105,7 @@ export function ActiveChatView({
         <ChatMessage
           key={turn.message_id}
           turn={turn}
+          profile={profile}
           accountInitial={accountInitial}
           cart={cart}
           checkoutPhase={checkoutPhase}
@@ -115,6 +120,9 @@ export function ActiveChatView({
           onConfirmPreview={onConfirmPreview}
           onRejectPreview={onRejectPreview}
           onRequestFreshReview={recoveryPreviewId ? undefined : onRequestFreshReview}
+          onClearBasket={onClearBasket}
+          onUseDemoAddress={onUseDemoAddress}
+          onEditPreferences={onEditPreferences}
           onRefreshOrder={onRefreshOrder}
           onCancelOrder={onCancelOrder}
           synthesisSupported={synthesisSupported}

@@ -50,6 +50,12 @@ Use 4px grid: 4/8/12/16/20/24/32/40/48. Main app gutters 20–24px desktop, 16px
 - Status timeline: actual recorded stages and times, simulator notice. Cancellation only when valid.
 - Inputs: label, value, helper/error, focus/disabled/pending states. Composer remains reachable on small screens. Block repeated submission while pending, show recovery state.
 
+### Authentication layout (approved)
+- **Desktop (`> 960px`)**: 55/45 split layout on `cream` (`#FFF6E5`) with a sticky `haldi` (`#FFD447`) poster branding panel on the left (`2px` ink outline, `24px` radius, hard shadow) and a centered `rice` (`#FFFDFA`) auth card on the right so longer signup fields scroll naturally without clipping.
+- **Branding panel**: `twiggy genie.` lockup, eyebrow (`YOUR AI FOOD COMPANION`), headline (`You crave it. Genie gets it.`), supporting copy (`Discover, order and satisfy your cravings. All through a simple conversation.`), bottom tagline (`CHAT. CRAVE. ORDER. REPEAT.`), and the existing `/assets/genie-mascot-wave.jpg` mascot framed in a `cream` circular sticker badge with two playful conversation bubbles (`Pizza tonight?`, `Under ₹300?`) and crisp outlined SVG sparkles.
+- **Auth panel**: Segmented Log in / Sign up tabs with smooth highlight transition, password visibility toggle (`44×44` target), subtle signup field reveal animation, and all CSS animations disabled under `prefers-reduced-motion: reduce`.
+- **Mobile (`<= 960px`)**: Single-column stack with a compact yellow branding header above the form (bubbles and sparkles hidden to prevent clutter/overflow).
+
 ## Assets
 Approved PNGs are visual references, not source assets or literal page screenshots for embedding. Create or obtain a consistent original transparent chef-genie illustration (hero, avatar, optional tracking) and approved category food imagery separately; record provenance/license before including in app. Illustrative images must not claim to depict a specific catalogue restaurant's actual dish. No scraping or repurposing third-party brand art, no fake missing photos. If none are available, use a clean food icon/placeholder and request asset approval rather than redesigning the interface. Use CSS for simple underlines, ticket-like accents, dividers and borders. Prefer no decorative clutter inside data-heavy states.
 

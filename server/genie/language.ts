@@ -45,6 +45,9 @@ const HINGLISH_MARKERS = new Set([
   'mat', 'lekin', 'agar', 'toh', 'bhai', 'yaar', 'achha', 'accha', 'shakahari', 'moongfali',
   'mungfali', 'moongphali', 'doodh', 'dudh', 'anda', 'ande', 'pyaaz', 'pyaz', 'lahsun', 'teen',
   'chaar', 'paanch', 'panch', 'sau', 'badhao', 'sasta', 'tak', 'liye', 'kya', 'hai', 'hain',
+  'bhuk', 'bhukh', 'bhook', 'bhookh', 'lagi', 'lag', 'raha', 'rahi', 'pet', 'mansahari',
+  'kitna', 'kitne', 'kitni', 'paise', 'hua', 'hue', 'hui', 'lagegi', 'lagega', 'der',
+  'aur', 'liya', 'diye', 'diya', 'maine', 'daal', 'daalo', 'mangwa',
 ]);
 
 /**
@@ -64,7 +67,8 @@ export function detectResponseLanguage(text: string): ResponseLanguage {
     'andar', 'zyada', 'jyada', 'isko', 'ise', 'iski', 'jagah', 'hatao', 'jodo', 'khali',
     'kahan', 'aayega', 'radd', 'abhi', 'pehle', 'lekin', 'agar', 'toh', 'bhai', 'achha', 'accha',
     'shakahari', 'moongfali', 'mungfali', 'moongphali', 'doodh', 'dudh', 'anda', 'pyaaz', 'lahsun',
-    'badhao', 'sasta',
+    'badhao', 'sasta', 'bhuk', 'bhukh', 'bhook', 'bhookh', 'lagi', 'mansahari',
+    'kitna', 'kitne', 'kitni', 'paise', 'hua', 'hue', 'hui', 'lagegi', 'lagega', 'maine', 'liya', 'daalo', 'mangwa',
   ]);
   if (tokens.some(t => strongMarkers.has(t))) return 'hinglish';
   let hits = 0;
@@ -176,7 +180,7 @@ export function needsSpendingScope(text: string): boolean {
 
 const courseRequest = new RegExp(
   '^(?:(?:i want|i would like|i[’\']d like|find(?: me)?|show me|suggest|recommend|get me) )?' +
-  '(?:some |an? )?(?:jain |vegetarian |veg |eggetarian )?(desserts?|sweets|lunch|dinner|meals?)' +
+  '(?:some |an? )?(?:jain |vegetarian |veg |eggetarian |non[ -]?veg(?:etarian)? |nonveg )?(desserts?|sweets|lunch|dinner|meals?|food|dishes?)' +
   '(?:\\s+(?:(?:without|no|avoid)\\s+(?:any\\s+)?(?:' + allergenNames + ')' +
   '|(?:under|within|up to|at most)\\s*' + currencyPrefix + '\\d{1,10}(?: rupees)?))*\\??$',
   'u'
@@ -186,19 +190,19 @@ const hindiCourseRequest = uRegex(
   '^(?:(?:mujhe|mere liye|kuch|मुझे|मेरे लिए|कुछ)\\s+)*' +
   '(?:(?:sirf|सिर्फ|केवल)\\s+)?' +
   '(?:' + currencyPrefix + amountPattern + currencySuffix + '\\s*(?:ke andar|se kam|se zyada nahi|se jyada nahi|tak(?:\\s+ka)?|के अंदर|से कम|से ज़्यादा नहीं|से ज्यादा नहीं|तक)\\s+)?' +
-  '(?:(?:jain|veg|vegetarian|eggetarian|shakahari|जैन|शाकाहारी|वेज)\\s+)?' +
+  '(?:(?:jain|veg|vegetarian|eggetarian|shakahari|non[ -]?veg(?:etarian)?|nonveg|mansahari|जैन|शाकाहारी|वेज|नॉन[ -]?वेज|मांसाहारी)\\s+)?' +
   '(?:(?:kuch|कुछ)\\s+)?' +
   '(meetha|mitha|mithai|dessert|sweets?|khana|khane|lunch|dinner|meal|मीठा|मिठाई|खाना|खाने)' +
-  '(?:\\s+(?:ko|ke liye|chahiye|chaiye|bata|batao|suggest karo|suggest|recommend karo|dikhao|चाहिए|बताओ|बता|सुझाओ|दिखाओ))*' +
+  '(?:\\s+(?:ko|ke liye|hai|chahiye|chaiye|bata|batao|suggest karo|suggest|recommend karo|dikhao|है|चाहिए|बताओ|बता|सुझाओ|दिखाओ))*' +
   '(?:\\s*,?\\s*(?:(?:bina|बिना)\\s+(?:' + allergenNames + ')(?:\\s+(?:ke|के))?' +
   '|(?:mujhe\\s+|मुझे\\s+)?(?:' + allergenNames + ')(?:\\s*(?:,|aur|ya|and|or|और|या)\\s*(?:' + allergenNames + '))*\\s+(?:se\\s+allergy(?:\\s+hai)?|से\\s+एलर्जी(?:\\s+है)?)' +
   '|' + currencyPrefix + amountPattern + currencySuffix + '\\s*(?:ke andar|se kam|se zyada nahi|se jyada nahi|tak(?:\\s+ka)?|के अंदर|से कम|से ज़्यादा नहीं|से ज्यादा नहीं|तक)))*\\??$'
 );
 
 const broadRecommendation = new RegExp(
-  '^(?:(?:find(?: me)?|show me|suggest|recommend) )?(?:some |an? )?(?:jain |vegetarian |veg )?' +
+  '^(?:(?:find(?: me)?|show me|suggest|recommend|i want|get me) )?(?:some |an? )?(?:jain |vegetarian |veg |eggetarian |non[ -]?veg(?:etarian)? |nonveg )?' +
   '(?:something(?: nice| good| tasty| to eat)?|anything(?: nice| good| tasty)?|food|dish(?:es)?|(?:food |dish |meal )?(?:ideas|recommendations)|what should i eat)' +
-  '(?: jain| vegetarian| veg)?' +
+  '(?: jain| vegetarian| veg| eggetarian| non[ -]?veg(?:etarian)?| nonveg)?' +
   '(?:\\s+(?:(?:without|no|avoid)\\s+(?:any\\s+)?(?:' + allergenNames + ')' +
   '|(?:under|within|up to|at most)\\s*(?:inr\\s*|₹\\s*|rs\\.?\\s*)?\\d{1,10}(?: rupees)?' +
   '|(?:within|under|at most|in)\\s+\\d{1,3}\\s*(?:minutes?|mins?)))*$',
@@ -208,13 +212,126 @@ const broadRecommendation = new RegExp(
 const hindiBroadRecommendation = uRegex(
   '^(?:(?:mujhe|mere liye|मुझे|मेरे लिए)\\s+)?' +
   '(?:(?:sirf|सिर्फ|केवल)\\s+)?' +
-  '(?:(?:jain|veg|vegetarian|shakahari|जैन|शाकाहारी|वेज)\\s+)?' +
+  '(?:(?:jain|veg|vegetarian|eggetarian|shakahari|non[ -]?veg(?:etarian)?|nonveg|mansahari|जैन|शाकाहारी|वेज|नॉन[ -]?वेज|मांसाहारी)\\s+)?' +
   '(?:(?:lunch|dinner|नाश्ते|दोपहर|रात)\\s+(?:ke liye|के लिए)\\s+)?' +
   '(?:(?:jaldi\\s+delivery\\s+wala|fast\\s+delivery\\s+wala|जल्दी\\s+डिलीवरी\\s+वाला)\\s+)?' +
   '(?:kuch|कुछ)\\s+' +
-  '(?:(?:jain|veg|vegetarian|shakahari|जैन|शाकाहारी|वेज|khane(?:\\s+ko)?|khana|achha|accha|spicy|teekha|tikha|jaldi\\s+delivery\\s+wala|fast\\s+delivery\\s+wala|meetha|mitha|sweet|जल्दी\\s+डिलीवरी\\s+वाला|तीखा|मीठा|अच्छा|खाना|खाने(?:\\s+को)?)\\s*)*' +
-  '(?:(?:suggest|recommend)\\s*(?:karo|करो)?|bata|batao|dikhao|chahiye|chaiye|बता|बताओ|दिखाओ|चाहिए|सुझाओ)?$'
+  '(?:(?:jain|veg|vegetarian|eggetarian|shakahari|non[ -]?veg(?:etarian)?|nonveg|mansahari|जैन|शाकाहारी|वेज|नॉन[ -]?वेज|मांसाहारी|khane(?:\\s+ko)?|khana|achha|accha|spicy|teekha|tikha|jaldi\\s+delivery\\s+wala|fast\\s+delivery\\s+wala|meetha|mitha|sweet|जल्दी\\s+डिलीवरी\\s+वाला|तीखा|मीठा|अच्छा|खाना|खाने(?:\\s+को)?)\\s*)*' +
+  '(?:(?:suggest|recommend)\\s*(?:karo|करो)?|bata|batao|dikhao|chahiye|chaiye|hai|बता|बताओ|दिखाओ|चाहिए|सुझाओ|है)?$'
 );
+
+const HUNGER_FILLERS = /(?:^|\s)(?:bhai|yaar|dost|bro|dude|pls|please|भाई|यार|दोस्त)(?=\s|$)/giu;
+const HUNGER_PATTERN = uRegex(
+  `^(?:` +
+    `(?:i(?: am|'m|’m)?\\s+)?(?:feeling\\s+|very\\s+|so\\s+|really\\s+)?(?:hungry|starving)|` +
+    `(?:need|want)\\s+(?:some\\s+)?food(?:\\s+now)?|` +
+    `(?:mujhe\\s+)?(?:bahut\\s+|bht\\s+|zyada\\s+)?(?:bhuk|bhukh|bhook|bhookh)\\s*(?:lag\\s*(?:rahi|raha)\\s*(?:hai)?|lagi\\s*(?:hai)?|laag\\s*(?:rahi|raha)\\s*(?:hai)?|hai)|` +
+    `(?:mera\\s+)?pet\\s+khali\\s*(?:hai)?|` +
+    `(?:mujhe\\s+)?khana\\s+khana\\s*(?:hai)?|` +
+    `(?:मुझे\\s+)?(?:बहुत\\s+|ज़्यादा\\s+)?भूख\\s*(?:लग\\s*रही\\s*(?:है)?|लगी\\s*(?:है)?|है)|` +
+    `(?:मेरा\\s+)?पेट\\s+खाली\\s*(?:है)?|` +
+    `(?:मुझे\\s+)?खाना\\s+खाना\\s*(?:है)?` +
+  `)$`
+);
+
+/** Detect general hunger expressions across English, Hinglish, and Devanagari Hindi. */
+export function hungerRequest(text: string): boolean {
+  const value = command(text)
+    .replace(/[?।!.,]+/gu, ' ')
+    .replace(HUNGER_FILLERS, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!value) return false;
+  if (mutationIntent(text) || wantsPreview(text) || orderRequest(text)) return false;
+  if (uRegex(`${UB_START}(?:nahi|nahin|nai|mat|not|never|agar|lekin|par|नहीं|नही|मत|अगर|लेकिन|पर)${UB_END}`).test(value)) return false;
+  return HUNGER_PATTERN.test(value);
+}
+
+/** Detect an explicit positive request for non-veg dishes (never matches negated non-veg). */
+export function wantsNonVeg(text: string): boolean {
+  const value = command(text);
+  if (!value) return false;
+  if (uRegex(`(?:no|without|avoid|not|bina|बिना)\\s+(?:any\\s+)?(?:non[ -]?veg(?:etarian)?|nonveg|mansahari|नॉन[ -]?वेज|मांसाहारी)`).test(value)) return false;
+  if (uRegex(`(?:non[ -]?veg(?:etarian)?|nonveg|mansahari|नॉन[ -]?वेज|मांसाहारी)\\s+(?:nahi|nahin|nai|mat|नहीं|नही|मत)`).test(value)) return false;
+  if (uRegex(`${UB_START}(?:jain|veg|vegetarian|shakahari|eggetarian|जैन|वेज|शाकाहारी)${UB_END}`).test(
+    value.replace(/non[ -]?veg(?:etarian)?|nonveg|नॉन[ -]?वेज/gu, '')
+  )) return false;
+  return uRegex(`${UB_START}(?:non[ -]?veg(?:etarian)?|nonveg|mansahari|नॉन[ -]?वेज|मांसाहारी)${UB_END}`).test(value);
+}
+
+const FOOD_SYNONYMS = new Map<string, string>([
+  ['मटन', 'mutton'], ['gosht', 'mutton'], ['गोश्त', 'mutton'],
+  ['मछली', 'fish'], ['machli', 'fish'], ['machhi', 'fish'], ['machhli', 'fish'],
+  ['मुर्गा', 'chicken'], ['मुर्ग', 'chicken'], ['murga', 'chicken'], ['murgh', 'chicken'],
+  ['पनीर', 'paneer'],
+  ['मशरूम', 'mushroom'],
+  ['अंडा', 'egg'], ['अंडे', 'egg'], ['anda', 'egg'], ['ande', 'egg'],
+  ['डोसा', 'dosa'],
+  ['इडली', 'idli'],
+  ['बिरयानी', 'biryani'],
+  ['पुलाव', 'pulao'],
+  ['चावल', 'rice'], ['chawal', 'rice'],
+  ['दाल', 'dal'],
+  ['रोटी', 'roti'],
+  ['नान', 'naan'],
+  ['पराठा', 'paratha'],
+  ['आलू', 'aloo'],
+  ['सब्जी', 'sabzi'], ['sabji', 'sabzi'],
+  ['नूडल्स', 'noodles'],
+  ['पिज़्ज़ा', 'pizza'], ['पिज्जा', 'pizza'],
+  ['बर्गर', 'burger'],
+  ['झींगा', 'prawn'], ['झींगे', 'prawns'],
+  ['केकड़ा', 'crab'],
+]);
+
+/** Map common Hindi/Hinglish food words to catalogue-searchable English terms. */
+export function normalizeFoodTerm(raw: string): string {
+  const cleaned = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+  return cleaned.split(' ').map(tok => FOOD_SYNONYMS.get(tok) ?? tok).join(' ');
+}
+
+const ALT_PREFIX_RE = /^(?:(?:do you have|got any|any|show me|find me|find|suggest|recommend|is there|are there|either|kya|क्या|mujhe|मुझे)\s+)*/iu;
+const ALT_SUFFIX_RE = /(?:\s+(?:ki|ke|ka|mein|me|se|wala|wali|wale|item|items|dish|dishes|option|options|food|khana|kuch|achha|accha|spicy|teekha|tikha|mild|light|tasty|good|nice|under|within|below|up to|at most|ke andar|se kam|tak|fast|quick|jaldi|delivery|milega|milegi|milta|milti|available|hai|hain|kya|chahiye|chaiye|batao|bata|dikhao|please|pls|bhai|yaar|nothing|too|expensive|की|के|का|में|वाला|वाली|वाले|डिश|आइटम|खाना|कुछ|अच्छा|तीखा|मिलेगा|मिलेगी|है|हैं|क्या|चाहिए|बताओ|दिखाओ|₹?\d+|rupees?|rupaye|rs\.?|inr|mins?|minutes?))*[?!।.,]*$/iu;
+
+/**
+ * Parse alternative food choices like "mutton ya fish ki item hai kya",
+ * "chicken ya mutton mein kuch spicy hai?", "paneer or mushroom?", or
+ * "पनीर या मशरूम है क्या" into separate searchable terms.
+ * Returns undefined for allergies, negations, exclusions, mutations, or orders.
+ */
+export function alternativeDishTerms(text: string): string[] | undefined {
+  const raw = command(text);
+  if (!raw) return;
+  if (mutationIntent(text) || wantsPreview(text) || orderRequest(text)) return;
+  if (uRegex(`${UB_START}(?:allerg(?:y|ic|ies)|allergic|एलर्जी|bina|without|avoid|except|exclude|siwa|chhodkar|no|nahi|nahin|nai|mat|not|cancel|order|cart|add|remove|replace|बिन|बिना|नहीं|नही|मत)${UB_END}`).test(raw)) return;
+  if (!uRegex(`${UB_START}(?:or|ya|या)${UB_END}`).test(raw)) return;
+
+  // Strip trailing shared clause starting at modifiers such as "mein kuch ...", "under 300", "with ..."
+  const beforeClause = raw
+    .replace(/\s+(?:mein|me|में)\s+(?:kuch|कुछ|koi|कोई|spicy|teekha|tikha|achha|accha|under|₹|\d).*$/iu, '')
+    .replace(/\s*,\s*(?:under|within|below|up to|at most|fast|quick|jaldi|nothing|spicy|teekha|tikha|\d|₹).*$/iu, '')
+    .replace(/\s+(?:under|within|below|up to|at most)\s+(?:₹|rs\.?|inr)?\s*\d+.*$/iu, '')
+    .trim();
+
+  const stripped = beforeClause
+    .replace(ALT_PREFIX_RE, '')
+    .replace(ALT_SUFFIX_RE, '')
+    .trim();
+  const parts = stripped
+    .split(uRegex(`\\s+${UB_START}(?:or|ya|या)${UB_END}\\s+`))
+    .map(p => p.replace(ALT_PREFIX_RE, '').replace(ALT_SUFFIX_RE, '').trim())
+    .filter(Boolean);
+
+  if (parts.length < 2 || parts.length > 3) return;
+  const normalizedParts: string[] = [];
+  for (const part of parts) {
+    const mapped = normalizeFoodTerm(part);
+    if (!/^[\p{L}][\p{L}\p{M}\p{N} -]{1,39}$/u.test(mapped)) return;
+    if (/^(?:veg|nonveg|non veg|non-veg|jain|something|anything|kuch|else|other|this|that|it|yes|haan|no|nahi|spicy|cheap|quick|lunch|dinner|breakfast|meal|dessert)$/i.test(mapped)) return;
+    if (!normalizedParts.includes(mapped)) normalizedParts.push(mapped);
+  }
+  return normalizedParts.length >= 2 ? normalizedParts : undefined;
+}
 
 export function preferenceRequest(text: string): { explicit: boolean; category?: ReturnType<typeof simpleCourseRequest> } | undefined {
   const value = command(text).replace(/\?$/, '').trim();
@@ -255,7 +372,9 @@ export function simpleCourseRequest(text: string): 'dessert' | 'meal' | undefine
 }
 
 export type MutationIntent =
-  | { kind: 'add'; name: string; count: number; suggested?: boolean }
+  | { kind: 'add'; name: string; count: number; suggested?: boolean; ordinal?: number }
+  | { kind: 'increment'; name?: string; count: number }
+  | { kind: 'decrement'; name?: string; count: number }
   | { kind: 'set'; name?: string; count: number }
   | { kind: 'replace'; name: string; replacement: string }
   | { kind: 'clear' }
@@ -270,28 +389,72 @@ function isAmbiguousRef(name: string): boolean {
   return /^(?:it|this|that|that one|this one|ye|yeh|ye wala|yeh wala|isko|ise|is ko|isey|इसे|इसको|यह|ये|ये वाला)$/.test(key);
 }
 
+const ORDINAL_WORDS: ReadonlyArray<readonly [RegExp, number]> = [
+  [/^(?:the\s+)?(?:first|1st|pehla|pehle|pahla|पहला)(?:\s+(?:one|dish|item|option|wala|wali|वाला|वाली))?$/iu, 1],
+  [/^(?:the\s+)?(?:second|2nd|doosra|dusra|दूसरा)(?:\s+(?:one|dish|item|option|wala|wali|वाला|वाली))?$/iu, 2],
+  [/^(?:the\s+)?(?:third|3rd|teesra|tisra|तीसरा)(?:\s+(?:one|dish|item|option|wala|wali|वाला|वाली))?$/iu, 3],
+  [/^(?:the\s+)?(?:fourth|4th|chautha|चौथा)(?:\s+(?:one|dish|item|option|wala|wali|वाला|वाली))?$/iu, 4],
+  [/^(?:the\s+)?(?:fifth|5th|paanchva|panchva|पांचवां|पाँचवाँ)(?:\s+(?:one|dish|item|option|wala|wali|वाला|वाली))?$/iu, 5],
+];
+
+function parseOrdinalRef(raw: string): number | undefined {
+  const cleaned = raw.trim().replace(/\s+(?:to (?:my |the )?(?:cart|basket)|in (?:my |the )?(?:cart|basket)|basket mein|cart mein)$/iu, '').trim();
+  for (const [pattern, index] of ORDINAL_WORDS) {
+    if (pattern.test(cleaned)) return index;
+  }
+  return undefined;
+}
+
 export function mutationIntent(text: string): MutationIntent | undefined {
   const value = command(text);
   if (value.endsWith('?')) return;
+  // Corrective absolute quantity overrides like "nahi, total do hi rakho" / "no, keep it at two"
+  const correctiveSet = uRegex(`^(?:nahi|no|नहीं)[,]?\\s+(?:total\\s+|bas\\s+|only\\s+|just\\s+|keep it at\\s+)?${quantities}(?:\\s+(?:hi\\s+rakho|rakho|kar do|kardo|only|ही रखो|रखो))?$`).exec(value);
+  if (correctiveSet) return { kind: 'set', name: undefined, count: quantity(correctiveSet[1]) };
   // Never execute negated, conditional, or combined-with-approval mutations in any language.
   if (NEGATED_OR_CONDITIONAL_MUTATION.test(value)) return;
-  if (/^(?:clear|empty) (?:my |the )?cart$/.test(value)) return { kind: 'clear' };
+  if (/^(?:clear|empty) (?:my |the )?(?:cart|basket)$/.test(value)) return { kind: 'clear' };
   let match = /^cancel (?:(?:my |the |that |this |last )*order)(?: ([\da-f-]{36}))?$/.exec(value);
   if (match) return { kind: 'cancel', order: match[1] ?? '', latest: /\blast\b/.test(value) };
   match = /^(?:replace|swap) (.{1,100}?) (?:with|for) (.{1,100}?)(?:, keep everything else the same)?$/.exec(value);
   if (match) return { kind: 'replace', name: match[1], replacement: match[2] };
-  match = /^remove (.{1,100})(?: from (?:my |the )?cart)?$/.exec(value);
-  if (match) return { kind: 'set', name: match[1].replace(/ from (?:my |the )?cart$/, ''), count: 0 };
-  match = new RegExp('^(?:make|set) (.{1,100}?) (?:to )?' + quantities + '$', 'u').exec(value);
-  if (match) return { kind: 'set', name: /^(?:it|this|that|quantity)$/.test(match[1]) ? undefined : match[1], count: quantity(match[2]) };
+  match = new RegExp('^(?:remove|take out|reduce by|drop) ' + quantities + '(?: (?:portion|portions|more|item|items))?(?: out)?(?: of (.{1,80}))?$', 'u').exec(value);
+  if (match) return { kind: 'decrement', name: match[2] ? (isAmbiguousRef(match[2]) ? undefined : match[2].trim()) : undefined, count: quantity(match[1]) };
+  match = /^remove (.{1,100})(?: from (?:my |the )?(?:cart|basket))?$/.exec(value);
+  if (match) return { kind: 'set', name: match[1].replace(/ from (?:my |the )?(?:cart|basket)$/, ''), count: 0 };
+  // Repeat / add-another cart item (English, Hinglish, Devanagari)
+  if (uRegex(`^(?:(?:jo|जो)\\s+(?:cart|basket|कार्ट|बास्केट)\\s+(?:me|mein|में)\\s+(?:hai|है)\\s+(?:use|usey|isko|ise|उसे)\\s+(?:fir se|phir se|dubara|dobara|दोबारा|फिर से)\\s+(?:dalo|daalo|daal do|add karo|jodo|डालो|डाल दो|जोड़ो)|add another(?: one)?|one more(?: please)?|same again|repeat that)$`).test(value)) {
+    return { kind: 'increment', name: undefined, count: 1 };
+  }
+  // Incremental English: "add one more", "add 2 more"
+  match = new RegExp('^(?:actually,?\\s+)?add ' + quantities + ' more(?: (.{1,80}?))?(?: to (?:my |the )?(?:cart|basket))?$', 'u').exec(value);
+  if (match) return { kind: 'increment', name: match[2] ? (isAmbiguousRef(match[2]) ? undefined : match[2].trim()) : undefined, count: quantity(match[1]) };
+  // Decrement Hinglish: "ek hata do", "ek kam kar do"
+  match = uRegex(`^${quantities}\\s+(?:portion\\s+)?(?:hata do|kam kar do|kam karo|हटा दो|कम कर दो)$`).exec(value);
+  if (match) return { kind: 'decrement', name: undefined, count: quantity(match[1]) };
+  // Decrement English: "remove one portion", "reduce by one"
+  match = new RegExp('^(?:actually,?\\s+)?(?:make|set|change|reduce|bump|update) (.{1,100}?) (?:to )?' + quantities + '$', 'u').exec(value);
+  if (match) return { kind: 'set', name: /^(?:it|this|that|that one|this one|quantity)$/.test(match[1]) ? undefined : match[1], count: quantity(match[2]) };
   match = new RegExp('^actually,? just ' + quantities + '$', 'u').exec(value);
   if (match) return { kind: 'set', count: quantity(match[1]) };
   match = new RegExp('^add ' + quantities + ' of (?:those|these|that|this)$', 'u').exec(value);
   if (match) return { kind: 'add', name: '', count: quantity(match[1]), suggested: true };
   match = /^i(?:['’]ll| will) take (?:that|this)(?: (.{1,100}))?$/.exec(value);
-  if (match) return { kind: 'add', name: match[1] ?? '', count: 1, suggested: true };
-  match = new RegExp('^add (?:' + quantities + ' )?(.{1,100}?)(?: to (?:my |the )?cart)?$', 'u').exec(value);
-  if (match) return { kind: 'add', name: match[2], count: match[1] ? quantity(match[1]) : 1 };
+  if (match) {
+    const rest = match[1] ?? '';
+    const ord = parseOrdinalRef(rest);
+    return ord ? { kind: 'add', name: '', count: 1, suggested: true, ordinal: ord } : { kind: 'add', name: rest, count: 1, suggested: true };
+  }
+  match = new RegExp('^add (?:' + quantities + ' )?(.{1,100}?)(?: to (?:my |the )?(?:cart|basket))?$', 'u').exec(value);
+  if (match) {
+    const rawTarget = match[2].trim();
+    const ord = parseOrdinalRef(rawTarget);
+    if (ord) return { kind: 'add', name: '', count: match[1] ? quantity(match[1]) : 1, suggested: true, ordinal: ord };
+    if (/^(?:the )?(?:cheaper|cheapest) (?:one|dish|item|option)$/.test(rawTarget)) {
+      return { kind: 'add', name: '__cheapest__', count: match[1] ? quantity(match[1]) : 1, suggested: true };
+    }
+    return { kind: 'add', name: rawTarget, count: match[1] ? quantity(match[1]) : 1 };
+  }
 
   // Clear cart (Hinglish & Devanagari)
   if (/^(?:(?:mera|मेरा)\s+)?(?:cart|कार्ट)\s+(?:khali|clear|खाली)\s+(?:karo|kar do|kardo|करो|कर दो)$/u.test(value)) {
@@ -314,8 +477,10 @@ export function mutationIntent(text: string): MutationIntent | undefined {
     return { kind: 'set', name: isAmbiguousRef(target) ? undefined : target, count: 0 };
   }
 
-  // Set absolute quantity (Hinglish & Devanagari): "quantity teen kar do", "X ki quantity 3 kar do"
+  // Set absolute quantity (Hinglish & Devanagari): "quantity teen kar do", "do kar do", "ise teen kar do", "X ki quantity 3 kar do"
   match = uRegex('^(?:quantity|क्वांटिटी|मात्रा)\\s+' + quantities + '\\s+(?:kar do|kardo|karo|कर दो|करो)$').exec(value);
+  if (match) return { kind: 'set', name: undefined, count: quantity(match[1]) };
+  match = uRegex('^(?:(?:ise|isko|इसे|इसको)\\s+)?' + quantities + '\\s+(?:kar do|kardo|कर दो)$').exec(value);
   if (match) return { kind: 'set', name: undefined, count: quantity(match[1]) };
   match = uRegex('^(.{1,100}?)\\s+(?:ki\\s+(?:quantity|क्वांटिटी)|ko|को)\\s+' + quantities + '\\s+(?:kar do|kardo|karo|कर दो|करो)$').exec(value);
   if (match) {
@@ -324,20 +489,28 @@ export function mutationIntent(text: string): MutationIntent | undefined {
   }
 
   // Add incremental or referenced (Hinglish & Devanagari):
-  // "ek add karo", "do aur add karo", "एक और जोड़ दो", "do D2114 add karo"
-  match = uRegex('^' + quantities + '(?:\\s+(?:aur|और))?\\s+(?:add karo|add kar do|add kardo|jod do|jodo|जोड़ दो|जोड़ो|डाल दो)$').exec(value);
+  // "ek aur add karo", "ek aur daal do", "pehla wala add karo", "एक और जोड़ दो", "do D2114 add karo"
+  match = uRegex('^' + quantities + '\\s+(?:aur|और)\\s+(?:add karo|add kar do|add kardo|daal do|daalo|dalo|jod do|jodo|chahiye|जोड़ दो|जोड़ो|डाल दो)$').exec(value);
+  if (match) return { kind: 'increment', name: undefined, count: quantity(match[1]) };
+  match = uRegex('^' + quantities + '\\s+(?:add karo|add kar do|add kardo|daal do|daalo|dalo|jod do|jodo|जोड़ दो|जोड़ो|डाल दो)$').exec(value);
   if (match) return { kind: 'add', name: '', count: quantity(match[1]), suggested: true };
   match = uRegex('^' + quantities + '\\s+(?:aur\\s+|और\\s+)?(.{1,100}?)\\s+(?:add karo|add kar do|add kardo|jod do|jodo|जोड़ दो|जोड़ो|डाल दो)$').exec(value);
   if (match) {
     const target = match[2].trim();
+    const ord = parseOrdinalRef(target);
+    if (ord) return { kind: 'add', name: '', count: quantity(match[1]), suggested: true, ordinal: ord };
     if (isAmbiguousRef(target)) return { kind: 'add', name: '', count: quantity(match[1]), suggested: true };
     return { kind: 'add', name: target, count: quantity(match[1]) };
   }
-  match = /^(.{1,100}?)\s+(?:add karo|add kar do|add kardo|jod do|jodo|जोड़ दो|जोड़ो|डाल दो)$/u.exec(value);
+  match = /^(.{1,100}?)\s+(?:add karo|add kar do|add kardo|basket mein daal do|cart mein daal do|daal do|jod do|jodo|chahiye|जोड़ दो|जोड़ो|डाल दो)$/u.exec(value);
   if (match) {
     const target = match[1].trim();
-    if (isAmbiguousRef(target)) return { kind: 'add', name: '', count: 1, suggested: true };
-    return { kind: 'add', name: target, count: 1 };
+    const ord = parseOrdinalRef(target);
+    if (ord) return { kind: 'add', name: '', count: 1, suggested: true, ordinal: ord };
+    if (/(?:add karo|add kar do|add kardo|basket mein daal do|cart mein daal do|daal do|jod do|jodo|जोड़ दो|जोड़ो|डाल दो)$/u.test(value)) {
+      if (isAmbiguousRef(target)) return { kind: 'add', name: '', count: 1, suggested: true };
+      return { kind: 'add', name: target, count: 1 };
+    }
   }
 }
 
@@ -345,15 +518,97 @@ function cleanHindiDishRef(raw: string): string {
   return raw.trim().replace(/\s+(?:wala|wali|wale|वाला|वाली|वाले|dish|डिश|item)$/iu, '').trim();
 }
 
+export function basketQuery(text: string): 'contents' | 'total' | undefined {
+  const value = command(text).replace(/[?।!]+$/u, '').trim();
+  if (!value) return;
+  if (uRegex(
+    `^(?:` +
+      `what(?: have i|'ve i| did i)? (?:add(?:ed)?|put)(?: (?:to|in) my (?:cart|basket))?|` +
+      `what(?:'s| is) in my (?:cart|basket)|` +
+      `show (?:my )?(?:cart|basket)|` +
+      `view (?:my )?(?:cart|basket)|` +
+      `maine (?:kya )+kya add kiya(?: hai)?|` +
+      `maine kya add kiya(?: hai)?|` +
+      `(?:mere |my )?(?:cart|basket) mein kya hai|` +
+      `(?:मैंने|मैने) क्या (?:ऐड|डाला|जोड़ा) (?:किया )?(?:है)?|` +
+      `(?:मेरे )?(?:कार्ट|बास्केट) में क्या है` +
+    `)$`
+  ).test(value)) return 'contents';
+  if (uRegex(
+    `^(?:` +
+      `how much is my (?:cart|basket|order|total)|` +
+      `what(?:'s| is) my (?:cart |basket |order )?total|` +
+      `(?:cart|basket) total|` +
+      `kitne paise hue(?: hain)?|` +
+      `total kitna (?:hai|hua)|` +
+      `bill kitna (?:hai|hua)|` +
+      `कितने पैसे हुए|` +
+      `कुल कितना (?:है|हुआ)` +
+    `)$`
+  ).test(value)) return 'total';
+}
+
+export function isTaskReset(text: string): boolean {
+  const value = command(text).replace(/[?।!]+$/u, '').trim();
+  return uRegex(
+    `^(?:let['’]?s start over|start over|start fresh|reset (?:my )?(?:filters|search|preferences)|naya shuru karte hain|dubara shuru karo|शुरू से करते हैं)$`
+  ).test(value);
+}
+
+export function isClearBudget(text: string): boolean {
+  const value = command(text).replace(/[?।!]+$/u, '').trim();
+  return uRegex(
+    `^(?:forget|remove|clear|drop|ignore) (?:the |my )?(?:discovery |total )?budget$|^budget hata do$|^बजट हटा दो$`
+  ).test(value);
+}
+
+export function looksLikeConfirmation(text: string): boolean {
+  const value = command(text).replace(/[?!।.]+$/u, '').trim();
+  return uRegex(
+    `^(?:yes,?\\s+)?(?:confirm(?: my order| the order| this order)?|place my order|go ahead(?: and order)?)$|` +
+    `^(?:haan,?\\s+)?(?:order confirm karo|order confirm kar do|confirm kar do)$|` +
+    `^(?:हाँ,?\\s+)?(?:ऑर्डर कन्फर्म करो|ऑर्डर की पुष्टि करो)$`
+  ).test(value);
+}
+
 export function wantsPreview(text: string): boolean {
-  const value = command(text);
-  return /^(?:checkout|check out|order this(?: cart)?|preview(?: my order| my cart)?|show (?:my|the) order preview|ready to (?:order|check out)|(?:order |bill |cart )?preview dikhao|bill dikhao|ऑर्डर प्रीव्यू दिखाओ|बिल दिखाओ)$/.test(value);
+  const value = command(text).replace(/[?!।.]+$/u, '').trim();
+  return uRegex(
+    `^(?:checkout|check out|order this(?: cart)?|preview(?: my order| my cart)?|show (?:my|the) order preview|` +
+    `let['’]?s order|lets order|place my order|i['’]?m ready to (?:order|check out)|ready to (?:order|check out)|proceed to checkout|` +
+    `chalo order karte hain|chalo order karein|ab mangwa lete hain|mangwa lo|order kar do|order karte hain|ab order kar do|` +
+    `checkout karo|checkout karte hain|(?:order |bill |cart )?preview dikhao|bill dikhao|` +
+    `चलो ऑर्डर करते हैं|मेरा ऑर्डर कर दो|ऑर्डर करना है|चेकआउट करो|ऑर्डर प्रीव्यू दिखाओ|बिल दिखाओ)$`
+  ).test(value);
+}
+
+/** Detect read-only group-order tracking/status/summary queries across EN/Hinglish/Hindi. */
+export function groupOrderQuery(text: string): boolean {
+  const value = command(text).replace(/[?।!]+$/u, '').trim();
+  if (!value) return false;
+  if (uRegex(`${UB_START}(?:cancel|radd|रद्द|कैंसिल|clear|remove|hata|delete|create|start|invite|join|checkout|confirm|pay)${UB_END}`).test(value)) {
+    return false;
+  }
+  return uRegex(
+    `(?:` +
+      `\\bgroup\\s+order\\b|` +
+      `\\bour\\s+group\\b|` +
+      `\\bwhat\\s+we\\s+ordered\\s+together\\b|` +
+      `\\border(?:ed)?\\s+together\\b|` +
+      `\\bsaath\\s+(?:mein\\s+)?order\\b|` +
+      `ग्रुप\\s+ऑर्डर` +
+    `)`
+  ).test(value);
 }
 
 export function trackReference(text: string) {
-  const value = command(text).replace(/\?$/, '').trim();
+  const value = command(text).replace(/[?।!]+$/u, '').trim();
   const en = /^(?:track|status of|where is) (?:my |the |that )?(?:last )?order(?: ([\da-f-]{36}))?$/.exec(value);
   if (en) return en;
+  const etaEn = /^(?:how long(?: will (?:it|my order|the food) take)?|when will (?:it|my order|my food) arrive|where(?:'s| is) my food|has my (?:food|order) arrived|delivery (?:time|eta|status)|eta)$/.exec(value);
+  if (etaEn) return etaEn;
+  const etaHi = /^(?:kitni der lagegi|kab tak aayega|kab tak aayegi|kab aayega|delivery kab hogi|khana kahan hai|कितनी देर लगेगी|कब तक आएगा|कब तक आएगी)$/u.exec(value);
+  if (etaHi) return etaHi;
   const hi = /^(?:(?:mera|मेरा|last|pichla|पिछला)\s+)?(?:order|ऑर्डर)\s+(?:(?:kahan|kaha|कहाँ|कहां)\s+(?:hai|है)|(?:kab|कब)\s+(?:aayega|aayegi|आएगा|आएगी)|(?:track|ट्रैक)\s+(?:karo|kar do|kardo|करो|कर दो)|(?:ka\s+)?status(?:\s+kya\s+hai)?)(?:\s+([\da-f-]{36}))?$/u.exec(value);
   if (hi) return hi;
   return /^(?:(?:mera|मेरा|last|pichla|पिछला)\s+)?(?:order|ऑर्डर)\s+([\da-f-]{36})\s+(?:track|ट्रैक)\s+(?:karo|करो)$/u.exec(value);
@@ -404,8 +659,8 @@ export function requestedDish(text: string) {
     if (hiPicked) candidate = hiPicked.split(/[,;?!।]|\s+(?:bina|under|ke andar|se kam|tak|without|no|बिना|तक)\s+/)[0].trim();
   }
   if (!candidate || !/^[\p{L}][\p{L}\p{M}\p{N} ’'-]{2,99}$/u.test(candidate) ||
-    /^(?:from|at|another|different|similar|more|something|anything|whatever|it|that|this|spicy|teekha|tikha|meetha|mitha|light|cheap|sasta|quick|jaldi|kuch|veg(?:etarian)?|jain|nonveg|shakahari|(?:gluten|dairy|peanut|egg)[ -]free)\b|\b(?:food|lunch|dinner|breakfast|meal|dessert|khana|khane|options?|ideas?|recommend|restaurants?|menus?|cuisines?|dishes)\b/i.test(candidate) ||
-    /^(?:कुछ|तीखा|मीठा|जल्दी|शाकाहारी|जैन|खाना|खाने)$/u.test(candidate)) return;
+    /^(?:from|at|another|different|similar|more|something|anything|whatever|it|that|this|spicy|teekha|tikha|meetha|mitha|light|cheap|sasta|quick|jaldi|kuch|veg(?:etarian)?|eggetarian|jain|non[ -]?veg(?:etarian)?|nonveg|shakahari|mansahari|(?:gluten|dairy|peanut|egg)[ -]free)\b|\b(?:food|lunch|dinner|breakfast|meal|dessert|khana|khane|options?|ideas?|recommend|restaurants?|menus?|cuisines?|dishes)\b/i.test(candidate) ||
+    /^(?:कुछ|तीखा|मीठा|जल्दी|शाकाहारी|मांसाहारी|नॉन[ -]?वेज|वेज|जैन|खाना|खाने)$/u.test(candidate)) return;
   return { name: candidate, quantity: counted ? quantity(counted[1]) : portions ? quantity(portions[2]) : hiQty };
 }
 
@@ -499,7 +754,17 @@ export function shoppingFromText(text: string, current: ShoppingConstraints): Sh
       : eggetarianRequest.test(value) || eggsWithoutMeat.test(value)
         ? 'eggetarian'
         : undefined;
-  if (requestedDiet && diets.indexOf(requestedDiet) < diets.indexOf(current.diet ?? 'nonveg')) next.diet = requestedDiet;
+  if (requestedDiet && diets.indexOf(requestedDiet) < diets.indexOf(current.diet ?? 'nonveg')) {
+    next.diet = requestedDiet;
+    delete next.preferred_diet;
+  } else if (!requestedDiet && wantsNonVeg(text)) {
+    next.preferred_diet = 'nonveg';
+  }
+  if (isClearBudget(text)) {
+    delete next.discovery_budget;
+    delete next.max_dish_price;
+    if (/\btotal budget\b/i.test(value)) delete next.total_limit;
+  }
 
   // Budgets (English, Hinglish, Devanagari digits, bounded Hindi number phrases)
   const explicitBudget = uRegex(
@@ -541,6 +806,81 @@ export function shoppingFromText(text: string, current: ShoppingConstraints): Sh
     else next.discovery_budget = limit.data;
   }
 
+  // Price direction parsing (above / min, below / max, range, around) without overwriting explicit total_limit.
+  const rangeMatch = uRegex(`${UB_START}(?:between\\s+${rupees}\\s+and\\s+${rupees}|${rupees}\\s*(?:se|से|to|-)\\s*${rupees}\\s*(?:ke beech|के बीच))`).exec(value);
+  const aroundMatch = uRegex(`${UB_START}(?:around|approx(?:imately)?|roughly)\\s+${rupees}|${rupees}\\s*(?:ke aas ?paas|के आसपास)`).exec(value);
+  const minExclEn = !totalAmount && !uRegex(`${UB_START}(?:no|not|never|don['’]?t|do not)\\s+(?:spend\\s+)?(?:above|more than|greater than|over)`).test(value)
+    ? uRegex(`${UB_START}(?:above|more than|greater than|over|higher than)\\s+${rupees}`).exec(value)
+    : null;
+  const minInclEn = !totalAmount ? uRegex(`${UB_START}(?:at least|minimum|min)\\s+${rupees}`).exec(value) : null;
+  const minExclHi = !totalAmount ? uRegex(`${rupees}\\s*(?:se upar|se zyada|se jyada|से ऊपर|से ज़्यादा|से ज्यादा)(?!\\s*(?:nahi|नहीं))`).exec(value) : null;
+  const minInclHi = !totalAmount ? uRegex(`${rupees}\\s*(?:ya zyada|ya upar|kam se kam|कम से कम)`).exec(value) : null;
+  const maxExclEn = !totalAmount && !itemPrice ? uRegex(`${UB_START}(?:below|less than)\\s+${rupees}`).exec(value) : null;
+  const maxExclHi = !totalAmount && !itemPrice ? uRegex(`${rupees}\\s*(?:ke neeche|ke niche|के नीचे)`).exec(value) : null;
+
+  if (rangeMatch) {
+    const low = parseAmountToken(rangeMatch[1] ?? rangeMatch[3]);
+    const high = parseAmountToken(rangeMatch[2] ?? rangeMatch[4]);
+    if (low !== undefined && high !== undefined && low <= high) {
+      next.min_dish_price = low;
+      next.min_price_exclusive = false;
+      next.max_dish_price = high;
+      next.max_price_exclusive = false;
+      delete next.discovery_budget;
+    }
+  } else if (aroundMatch) {
+    const target = parseAmountToken(aroundMatch[1] ?? aroundMatch[2]);
+    if (target !== undefined && target > 0) {
+      next.min_dish_price = Math.max(0, Math.round(target * 0.8));
+      next.min_price_exclusive = false;
+      next.max_dish_price = Math.round(target * 1.2);
+      next.max_price_exclusive = false;
+      delete next.discovery_budget;
+    }
+  } else if (minExclEn || minInclEn || minExclHi || minInclHi) {
+    const rawMin = minExclEn?.[1] ?? minInclEn?.[1] ?? minExclHi?.[1] ?? minInclHi?.[1];
+    const minVal = rawMin ? parseAmountToken(rawMin) : undefined;
+    if (minVal !== undefined && budget.safeParse(minVal).success) {
+      next.min_dish_price = minVal;
+      next.min_price_exclusive = Boolean(minExclEn || minExclHi);
+      // Supersede contradictory previous discovery max constraint (never clears explicit total_limit).
+      if (next.discovery_budget !== undefined && (next.discovery_budget < minVal || (next.min_price_exclusive && next.discovery_budget === minVal))) {
+        delete next.discovery_budget;
+      }
+      if (next.max_dish_price !== undefined && (next.max_dish_price < minVal || (next.min_price_exclusive && next.max_dish_price === minVal))) {
+        delete next.max_dish_price;
+        delete next.max_price_exclusive;
+      }
+    }
+  } else if (maxExclEn || maxExclHi) {
+    const rawMax = maxExclEn?.[1] ?? maxExclHi?.[1];
+    const maxVal = rawMax ? parseAmountToken(rawMax) : undefined;
+    if (maxVal !== undefined && budget.safeParse(maxVal).success) {
+      next.max_dish_price = maxVal;
+      next.max_price_exclusive = true;
+      delete next.discovery_budget;
+      if (next.min_dish_price !== undefined && next.min_dish_price >= maxVal) {
+        delete next.min_dish_price;
+        delete next.min_price_exclusive;
+      }
+    }
+  }
+
+  // Soft task-local ingredient exclusions (e.g. "without rice", "bina chawal") — never replaces allergens.
+  const ingredientSynonyms = new Map<string, string>([
+    ['chawal', 'rice'], ['चावल', 'rice'], ['bhat', 'rice'],
+    ['roti', 'roti'], ['रोटी', 'roti'], ['chapati', 'roti'],
+    ['cheese', 'cheese'], ['चीज़', 'cheese'], ['paneer', 'paneer'], ['पनीर', 'paneer'],
+    ['chicken', 'chicken'], ['fish', 'fish'], ['mutton', 'mutton'], ['prawn', 'prawn'],
+    ['potato', 'aloo'], ['aloo', 'aloo'], ['आलू', 'aloo'],
+    ['oily', 'fry'], ['fried', 'fry'],
+  ]);
+  const ingMatch = uRegex(`${UB_START}(?:without|no|exclude|bina|बिना)\\s+(rice|chawal|चावल|bhat|roti|रोटी|chapati|cheese|चीज़|paneer|पनीर|chicken|fish|mutton|prawn|potato|aloo|आलू)${UB_END}`).exec(value);
+  if (ingMatch) {
+    const canonical = ingredientSynonyms.get(ingMatch[1]) ?? ingMatch[1];
+    next.exclude_ingredients = [...new Set([...(current.exclude_ingredients ?? []), canonical])].slice(0, 10);
+  }
+
   const eta = uRegex(`(?:${UB_START}(?:within|under|at most|in)\\s+(\\d{1,3})\\s*(?:minutes?|mins?|मिनट)|(\\d{1,3})\\s*(?:minutes?|mins?|मिनट)\\s*(?:me|mein|ke andar|में|के अंदर))`).exec(value);
   if (eta) next.max_eta_minutes = Number(eta[1] ?? eta[2]);
 
@@ -550,6 +890,53 @@ export function shoppingFromText(text: string, current: ShoppingConstraints): Sh
     next.min_spice = 3;
   }
   return next;
+}
+
+/** Detect recommendation/selection-advice questions about active suggestions. */
+export function recommendationAdviceRequest(text: string): 'fastest' | 'best' | undefined {
+  const value = command(text).replace(/[?!।.]+$/u, '').trim();
+  if (!value) return;
+  if (uRegex(`(?:sabse jaldi|fastest|quickest|arrives? sooner|jaldi aa sake|जल्दी आ सके)`).test(value)) return 'fastest';
+  if (uRegex(`(?:inme se|isme se|out of these|from these|between these).*(?:recommend|pick|suggest|best|accha|achha|सुझाओ)|(?:what|which)(?: one)? (?:do you|would you|should i) (?:recommend|pick|choose|get)|kaunsa (?:best|accha|achha|lun|loon|lu)|कौन सा अच्छा है`).test(value)) {
+    return 'best';
+  }
+}
+
+/** Detect explicit 2-dish comparison requests ("confused between idli and dosa", "compare X and Y", "X vs Y"). */
+export function comparisonTerms(text: string): [string, string] | undefined {
+  const value = command(text).replace(/[?!।.]+$/u, '').trim();
+  if (!value) return;
+  const patterns = [
+    /(?:confused between|compare|choose between|decide between)\s+(?:two dishes\s+)?([\p{L}][\p{L}\p{M} -]{1,30}?)\s+(?:and|vs\.?|or|with)\s+([\p{L}][\p{L}\p{M} -]{1,30}?)(?:[.,!?।]|\s+(?:help me decide|which|for)\b|$)/iu,
+    /^([\p{L}][\p{L}\p{M} -]{1,30}?)\s+vs\.?\s+([\p{L}][\p{L}\p{M} -]{1,30}?)$/iu,
+    /^([\p{L}][\p{L}\p{M} -]{1,30}?)\s+(?:ya|या)\s+([\p{L}][\p{L}\p{M} -]{1,30}?)\s+(?:mein|me|में)\s+(?:kaunsa|kya difference|difference|better|कौन सा)/iu,
+  ];
+  for (const re of patterns) {
+    const m = re.exec(value);
+    if (m) {
+      const a = normalizeFoodTerm(m[1].trim());
+      const b = normalizeFoodTerm(m[2].trim());
+      if (a && b && a !== b) return [a, b];
+    }
+  }
+}
+
+/** Detect qualitative craving preferences (light/less oily, filling/heavy) mapped to verifiable catalogue terms. */
+export function qualitativeCravingTerms(text: string): { kind: 'light' | 'filling'; terms: string[] } | undefined {
+  const value = command(text).replace(/[?!।.]+$/u, '').trim();
+  if (!value) return;
+  if (uRegex(`(?:halka|light(?:er| food)?|zyada oily nahi|less oily|not (?:too )?oily|not heavy|हल्का|कम तेल)`).test(value)) {
+    return { kind: 'light', terms: ['idli', 'upma', 'dosa', 'khichdi', 'dal', 'salad', 'poha', 'soup'] };
+  }
+  if (uRegex(`(?:filling|heavy|pet bhar|haven['’]?t eaten|skipped lunch|skipped breakfast|subah se kuch nahi khaya)`).test(value)) {
+    return { kind: 'filling', terms: ['biryani', 'thali', 'paratha', 'curry', 'paneer', 'chicken'] };
+  }
+}
+
+/** Detect requests asking for options different from previously shown recommendations. */
+export function differentFromPrevious(text: string): boolean {
+  const value = command(text).replace(/[?!।.]+$/u, '').trim();
+  return uRegex(`(?:something different|different from what you showed|other options|alag options?|kuch aur dikhao|kuch alag|dusra dikhao|doosra dikhao|not feeling .* anymore|कुछ और दिखाओ|कुछ अलग)`).test(value);
 }
 
 export interface ContextualIntent {

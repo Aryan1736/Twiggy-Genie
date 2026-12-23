@@ -11,6 +11,9 @@ export const cityPoints = {
 } as const;
 
 export const catalogueCity = z.enum(Object.keys(cityPoints) as (keyof typeof cityPoints)[]);
+export function defaultDemoAddress(selectedCity: z.output<typeof catalogueCity>): string {
+  return `Demo Residence, ${selectedCity}`;
+}
 export const city = z.string().trim().max(50).transform(input =>
   catalogueCity.options.find(value => value.toLowerCase() === input.toLowerCase())
 ).pipe(catalogueCity);
@@ -36,7 +39,7 @@ export const profilePatch = profileInput.extend({
 const email = z.string().trim().toLowerCase().max(254).pipe(z.email());
 export const loginInput = z.strictObject({ email, password: z.string().min(1).max(128) });
 export const signupInput = loginInput.extend({
-  password: z.string().min(12).max(128),
+  password: z.string().min(6).max(128),
   profile: profileInput
 });
 export const restaurantId = z.string().regex(/^R\d{3}$/);

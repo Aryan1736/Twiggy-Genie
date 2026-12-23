@@ -1,5 +1,5 @@
 import type { PrismaClient, Profile } from './generated/prisma/client.ts';
-import { cityPoints, type ProfileInput, type ProfilePatch } from '../shared/http.ts';
+import { cityPoints, defaultDemoAddress, type ProfileInput, type ProfilePatch } from '../shared/http.ts';
 import { withUserWrite } from './commerce/user-transaction.ts';
 import { unauthenticated } from './errors.ts';
 
@@ -13,6 +13,13 @@ export function profileData(input: ProfileInput) {
     ...(input.coordinates ?? cityPoints[input.city]),
     coordinate_source: input.coordinates ? 'provided' as const : 'city_default' as const
   };
+}
+
+export function signupProfileData(input: ProfileInput) {
+  return profileData({
+    ...input,
+    address: input.address ?? defaultDemoAddress(input.city)
+  });
 }
 
 export function profileDto(profile: Profile) {

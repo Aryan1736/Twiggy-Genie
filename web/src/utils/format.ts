@@ -55,6 +55,16 @@ export function createEmptyCart() {
   };
 }
 
+export function defaultDemoAddress(city: string): string {
+  return `Demo Residence, ${city}`;
+}
+
+export function isSimulatedDemoAddress(address: string | undefined | null, city?: string): boolean {
+  if (!address) return false;
+  if (city) return address === defaultDemoAddress(city);
+  return address.startsWith('Demo Residence, ');
+}
+
 export function formatFriendlyError(code: string, fallback: string): string {
   switch (code) {
     case 'UNAUTHENTICATED':
@@ -64,7 +74,9 @@ export function formatFriendlyError(code: string, fallback: string): string {
     case 'RATE_LIMITED':
       return 'Too many requests right now. Please wait a moment and try again.';
     case 'CART_CONFLICT':
-      return 'Your basket already has dishes from another restaurant. Clear the basket first to switch.';
+      return 'Your basket already has dishes from another restaurant. Keep it as is, or clear the basket first if you want to switch.';
+    case 'ADDRESS_REQUIRED':
+      return 'Add a delivery address (simulated delivery only) before reviewing your order.';
     case 'CHAT_BUSY':
       return 'Genie is busy right now. Please try again in a few seconds.';
     case 'TURN_IN_PROGRESS':

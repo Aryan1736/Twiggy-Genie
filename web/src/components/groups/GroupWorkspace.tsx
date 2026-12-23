@@ -432,8 +432,12 @@ export function GroupWorkspace({ groupId, currentUserId, onBack, onAuthExpired }
         </div>
 
         <div className="group-actions">
-          <Badge tone={isOpen ? 'mint' : group.status === 'PLACED' ? 'haldi' : 'neutral'}>
-            {group.status}
+          <Badge tone={
+            order
+              ? (order.status === 'DELIVERED' ? 'mint' : order.status === 'CANCELLED' ? 'neutral' : 'haldi')
+              : (isOpen ? 'mint' : group.status === 'PLACED' ? 'haldi' : 'neutral')
+          }>
+            {order ? order.status.replaceAll('_', ' ') : group.status}
           </Badge>
           <span
             className={`group-live-pill ${
@@ -548,13 +552,21 @@ export function GroupWorkspace({ groupId, currentUserId, onBack, onAuthExpired }
             <div className="group-header-row" style={{ alignItems: 'center' }}>
               <div>
                 <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '20px', fontWeight: 800 }}>
-                  Group order {order.status}
+                  Group order · {order.status.replaceAll('_', ' ')}
                 </h2>
                 <p className="group-subtitle">
-                  {order.restaurant_name} · Total {formatInr(order.total)} · ETA {order.eta_minutes} min (simulated)
+                  {order.restaurant_name} · Total {formatInr(order.total)}
+                  {!['DELIVERED', 'CANCELLED'].includes(order.status) && ` · ETA ${order.eta_minutes} min (simulated)`}
+                  {['DELIVERED', 'CANCELLED'].includes(order.status) && ' · Simulated delivery'}
                 </p>
                 {order.address && (
-                  <p className="group-subtitle">Delivering to: {order.address}</p>
+                  <p className="group-subtitle">
+                    {order.status === 'DELIVERED'
+                      ? `Delivered to: ${order.address}`
+                      : order.status === 'CANCELLED'
+                        ? `Delivery address: ${order.address}`
+                        : `Delivering to: ${order.address}`}
+                  </p>
                 )}
               </div>
               {isHost && ['PLACED', 'ACCEPTED', 'PREPARING'].includes(order.status) && (

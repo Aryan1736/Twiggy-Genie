@@ -483,7 +483,9 @@ test('HTTP delivers real tool progress while the provider is still running and r
   assert.equal(result.call_id, start.call_id);
   assert.equal(result.outcome, 'success');
   assert(result.result?.matches);
-  assert(bodyEvent(frames, 'assistant').text.includes('₹'));
+  // P17 Fix 07: structured suggestion cards carry dish prices; discovery prose stays concise without internal IDs.
+  assert(bodyEvent(frames, 'suggestions').dishes.every(dish => Number.isInteger(dish.price) && dish.price >= 0));
+  assert(!/\bD\d{4}\b/.test(bodyEvent(frames, 'assistant').text));
   assert.equal(frames.at(-1)?.event.type, 'done');
   assert.deepEqual((await recover(a, id, body.message_id)).events, frames);
   assert.deepEqual(await submit(a, id, body), frames);

@@ -119,6 +119,9 @@ export const authApi = {
   login(input: { email: string; password: string }) {
     return request<void>('/api/auth/login', { method: 'POST', body: input });
   },
+  demo() {
+    return request<void>('/api/auth/demo', { method: 'POST', body: {} });
+  },
   logout(signal?: AbortSignal) {
     return request<void>('/api/auth/logout', { method: 'POST', signal });
   },

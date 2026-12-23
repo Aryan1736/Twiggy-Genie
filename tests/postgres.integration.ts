@@ -499,7 +499,10 @@ test('cart totals, ownership, mutations and versions are authoritative', async (
   const repeated = await success(await cartAdd(first, 'D2114', 1));
   assert.deepEqual([repeated.id, repeated.total, repeated.items.length, repeated.items[0].quantity, repeated.version],
     [firstAdd.id, 544, 1, 2, 2]);
-  assert.deepEqual(await success(await request('/api/cart', 'GET', undefined, first)), repeated);
+  const fetchedRepeated = await success(await request('/api/cart', 'GET', undefined, first));
+  assert.equal(fetchedRepeated.restaurant_name, 'Sweet Corner 85');
+  const { restaurant_name: _rn1, ...repeatedCore } = fetchedRepeated;
+  assert.deepEqual(repeatedCore, repeated);
   assert.equal((await success(await request('/api/cart', 'GET', undefined, second))).total, 0);
   await expectError(await request('/api/cart/items/D2114', 'PATCH', { quantity: 3 }, second), 404, 'NOT_FOUND');
   await expectError(await request('/api/cart/items/D2114', 'DELETE', undefined, second), 404, 'NOT_FOUND');
@@ -805,7 +808,12 @@ test('an approval that expires while queued for the user lock cannot place', asy
   }
   await expectError(await placement, 409, 'PREVIEW_EXPIRED');
   assert.equal(await db.order.count({ where: { user_id: userId } }), 0);
-  assert.deepEqual(await success(await checkoutRequest('/api/cart', 'GET', undefined, headers)), cart);
+  {
+    const fetched = await success(await checkoutRequest('/api/cart', 'GET', undefined, headers));
+    assert.equal(typeof fetched.restaurant_name, 'string');
+    const { restaurant_name: _rn, ...core } = fetched;
+    assert.deepEqual(core, cart);
+  }
 });
 
 test('checkout waits for a concurrent catalogue adjustment and validates the committed version', async () => {
@@ -864,12 +872,15 @@ test('preview and placement recheck Jain, allergens, live catalogue prices, open
   assert.equal(await db.order.count({ where: { user_id: { in: [userId, jain.userId] } } }), 0);
 });
 
-test('checkout requires a saved address for account profiles and preserves cookie CSRF checks', async () => {
+test('signup assigns a simulated demo address when blank, checkout still requires an address if cleared, and preserves cookie CSRF checks', async () => {
   const credentials = { email: 'checkout@example.test', password: randomUUID(), profile: baseProfile };
   const signup = await checkoutRequest('/api/auth/signup', 'POST', credentials, csrf);
   assert.equal(signup.status, 201);
   const cookie = { Cookie: cookieFrom(signup) };
   const headers = { ...cookie, ...csrf };
+  const me = await success(await checkoutRequest('/api/me', 'GET', undefined, cookie));
+  assert.equal(me.profile.address, 'Demo Residence, Bengaluru');
+  await success(await checkoutRequest('/api/me/profile', 'PATCH', { address: null }, headers));
   await success(await cartAdd(headers, 'D2114', 1));
   await expectError(await preview(cookie), 403, 'CSRF_REJECTED');
   await expectError(await preview(headers), 422, 'ADDRESS_REQUIRED');
@@ -901,7 +912,12 @@ test('high-value first approvals serialize and only the distinct owner-bound cha
   assert.equal(second.expires_at, approval.expires_at);
   assert.ok(second.confirmation_id !== approval.confirmation_id);
   assert.equal(await db.order.count({ where: { user_id: userId } }), 0);
-  assert.deepEqual(await success(await checkoutRequest('/api/cart', 'GET', undefined, headers)), cart);
+  {
+    const fetched = await success(await checkoutRequest('/api/cart', 'GET', undefined, headers));
+    assert.equal(typeof fetched.restaurant_name, 'string');
+    const { restaurant_name: _rn, ...core } = fetched;
+    assert.deepEqual(core, cart);
+  }
   await expectError(await place(other, second.confirmation_id), 404, 'NOT_FOUND');
   const placed = await atStatus(await place(headers, second.confirmation_id), 201);
   assert.deepEqual([placed.total, placed.items[0].quantity, placed.budget], [2280, 10, 3000]);
@@ -1015,7 +1031,12 @@ test('order insertion and late cart-clear failures roll back order, approval and
     try {
       await expectError(await place(headers, approval.confirmation_id), 500, 'INTERNAL_ERROR');
       assert.equal(await db.order.count({ where: { user_id: userId } }), 0);
-      assert.deepEqual(await success(await checkoutRequest('/api/cart', 'GET', undefined, headers)), cart);
+      {
+        const fetched = await success(await checkoutRequest('/api/cart', 'GET', undefined, headers));
+        assert.equal(typeof fetched.restaurant_name, 'string');
+        const { restaurant_name: _rn, ...core } = fetched;
+        assert.deepEqual(core, cart);
+      }
       assert.equal((await db.checkoutConfirmation.findUniqueOrThrow({ where: { digest } })).consumed_at, null);
     } finally {
       await db.$executeRawUnsafe('ALTER TABLE ' + target + ' DROP CONSTRAINT "checkout_test_failure"');

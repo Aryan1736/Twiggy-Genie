@@ -209,7 +209,7 @@ export function mapRecognitionError(errorCode: string): SpeechErrorInfo {
     case 'network':
       return {
         code: 'network',
-        message: 'Speech recognition lost its network connection. Try again or type your message.',
+        message: 'Speech recognition could not reach your browser’s speech network service (some browsers such as Brave or offline networks block it). Keep typing your message instead — typed chat works in English, Hindi, and Hinglish.',
         recoverable: true,
       };
     case 'language-not-supported':

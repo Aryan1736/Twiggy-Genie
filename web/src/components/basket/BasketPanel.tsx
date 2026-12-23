@@ -81,7 +81,7 @@ export function BasketPanel({
             {cart.restaurant_id && (
               <div className="basket-restaurant-label">
                 <Store size={15} strokeWidth={2.2} aria-hidden="true" />
-                <span>{restaurantName ?? `Restaurant ${cart.restaurant_id}`}</span>
+                <span>{cart.restaurant_name ?? restaurantName ?? `Restaurant ${cart.restaurant_id}`}</span>
                 <span className="mono" style={{ fontSize: '11px', marginLeft: 'auto' }}>
                   {cart.restaurant_id}
                 </span>

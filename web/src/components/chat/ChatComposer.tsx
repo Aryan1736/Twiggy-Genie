@@ -212,18 +212,18 @@ export function ChatComposer({
       <div className="composer-meta-row">
         <div className="composer-meta-left">
           {voice && (
-            <label className="composer-lang-control" title="Speech recognition & playback language">
-              <span className="sr-only">Voice language</span>
+            <label className="composer-lang-control" title="Controls voice mic & read-aloud only. Typed chat automatically replies in your language.">
+              <span className="sr-only">Voice input and playback language</span>
               <select
                 className="composer-lang-select"
                 value={voice.locale}
-                aria-label="Voice language"
+                aria-label="Voice input and playback language"
                 disabled={isMicActive}
                 onChange={(e) => voice.onLocaleChange(e.target.value as SpeechLocale)}
               >
                 {SPEECH_LOCALES.map((opt) => (
                   <option key={opt.code} value={opt.code}>
-                    {opt.shortLabel} · {opt.label}
+                    Voice: {opt.shortLabel} · {opt.label}
                   </option>
                 ))}
               </select>
@@ -256,7 +256,7 @@ export function ChatComposer({
 
           {voice && micSupported && !statusText && !voice.recognition.error && (
             <span className="composer-voice-note">
-              Voice text stays editable until you press Send · Uses browser speech service
+              Voice selector affects mic &amp; read-aloud only · Typed chat replies in your language
             </span>
           )}
         </div>

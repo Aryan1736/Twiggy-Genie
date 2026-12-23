@@ -89,7 +89,7 @@ export interface MeResponseDto {
   profile: ProfileDto;
 }
 
-export type CartDto = McpOutput<'view_cart'>;
+export type CartDto = McpOutput<'view_cart'> & { restaurant_name?: string };
 export type DishDto = CartDto['items'][number]['dish'];
 export type OrderDto = McpOutput<'track_order'>;
 export type OrderStatus = OrderDto['status'];

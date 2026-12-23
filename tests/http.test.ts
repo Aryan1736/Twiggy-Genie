@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { catalogueCity, evalInput, profileInput, profilePatch } from '../shared/http.ts';
+import { catalogueCity, defaultDemoAddress, evalInput, profileInput, profilePatch, signupInput } from '../shared/http.ts';
 import { readConfig } from '../server/config.ts';
 import { restaurants } from '../scripts/load.ts';
 import { testDatabaseTarget } from './test-database.ts';
@@ -35,6 +35,20 @@ test('validates profile coordinates and supports explicit clearing in a patch', 
   assert.equal(profilePatch.safeParse({}).success, false);
   assert.deepEqual(profilePatch.parse({ address: null, budget: null, coordinates: null }),
     { address: null, budget: null, coordinates: null });
+});
+
+test('builds synthetic demo residence address for every supported city', () => {
+  for (const city of catalogueCity.options) {
+    assert.equal(defaultDemoAddress(city), `Demo Residence, ${city}`);
+  }
+});
+
+test('enforces signup password length bounds (6 to 128 characters)', () => {
+  const base = { email: 'user@example.test', profile: valid };
+  assert.equal(signupInput.safeParse({ ...base, password: '12345' }).success, false);
+  assert.equal(signupInput.safeParse({ ...base, password: '123456' }).success, true);
+  assert.equal(signupInput.safeParse({ ...base, password: 'a'.repeat(128) }).success, true);
+  assert.equal(signupInput.safeParse({ ...base, password: 'a'.repeat(129) }).success, false);
 });
 
 test('validates configuration without exposing supplied values', () => {
