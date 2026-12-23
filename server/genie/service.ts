@@ -11,7 +11,7 @@ import { createAuth } from '../auth.ts';
 import type { Config } from '../config.ts';
 import { unauthenticated } from '../errors.ts';
 import { Prisma, type GenieConversation, type PrismaClient } from '../generated/prisma/client.ts';
-import { cartItemQuestion, ownedOrderReference, resolveAction, type Call } from './actions.ts';
+import { cartItemQuestion, describeCartMutation, lastSuggestions, ownedOrderReference, resolveAction, type Call } from './actions.ts';
 import { categoryTerm, discoveryReply, foodCategory, foodPreferenceQuestion, lacksFoodPreference, matchesFoodCategory, type FoodCategory } from './discovery.ts';
 import { createGeminiProvider, providerTimeoutMs } from './gemini.ts';
 import { executionBudget, pauseForPacing, type ExecutionBudget } from './execution-budget.ts';
@@ -19,7 +19,9 @@ import { buildGenieContextResponse, contextualIntroText, rankByContext, type Wea
 import { resolveTimeContext } from '../context/time.ts';
 import { createWeatherProvider, type WeatherProvider } from '../context/weather.ts';
 import { catalogueCity } from '../../shared/http.ts';
-import { contextualRequest, detectResponseLanguage, mutationIntent, needsSpendingScope, normalized, orderRequest, preferenceRequest, requestedDish, shoppingFromText, simpleCourseRequest, wantsPreview, type ResponseLanguage } from './language.ts';
+import { alternativeDishTerms, basketQuery, comparisonTerms, contextualRequest, detectResponseLanguage, differentFromPrevious, groupOrderQuery, hungerRequest, isClearBudget, isTaskReset, looksLikeConfirmation, mutationIntent, needsSpendingScope, normalized, orderRequest, preferenceRequest, qualitativeCravingTerms, recommendationAdviceRequest, requestedDish, shoppingFromText, simpleCourseRequest, wantsNonVeg, wantsPreview, type ResponseLanguage } from './language.ts';
+import { createGroupService } from '../group/service.ts';
+import { createGroupCheckoutService } from '../group/checkout.ts';
 import { createGenieMcp, type AccountPrincipal } from './mcp.ts';
 import { rankByPreferences, readPreferences } from './preferences.ts';
 import {
@@ -106,11 +108,13 @@ export function createGenie(db: PrismaClient, config: Config, options: {
         }
       } else if (error instanceof ToolRejection && error.code !== 'INTERNAL_ERROR') {
         const message = error.code === 'CART_CONFLICT'
-          ? 'The cart contains items from another restaurant. Review or explicitly clear it before switching.'
-          : error.code === 'BUDGET_EXCEEDED' && error.total !== undefined
-            ? `That would bring the cart to ₹${error.total}. Set a new shopping budget or choose a smaller quantity.`
-            : error.code === 'CART_CHANGED' ? 'The cart or profile changed. Review it before trying again.'
-              : 'The requested action was rejected.';
+          ? 'Your basket already has dishes from another restaurant. Keep your current basket, or clear it first if you would like to switch.'
+          : error.code === 'ADDRESS_REQUIRED'
+            ? 'Add a delivery address (simulated delivery only) before reviewing your order.'
+            : error.code === 'BUDGET_EXCEEDED' && error.total !== undefined
+              ? `That would bring the cart to ₹${error.total}. Set a new shopping budget or choose a smaller quantity.`
+              : error.code === 'CART_CHANGED' ? 'The cart or profile changed. Review it before trying again.'
+                : 'The requested action was rejected.';
         events.push(problem(error.code, message));
       } else if (error instanceof ProviderFailure) {
         events.push(problem(error.code, providerMessage(error.code)));
@@ -170,6 +174,85 @@ export function createGenie(db: PrismaClient, config: Config, options: {
     const t = (en: string, hinglish: string, hi: string) => lang === 'hi' ? hi : lang === 'hinglish' ? hinglish : en;
     const action = input.action ?? (input.reply_to ? { type: 'consent' as const, ...input.reply_to }
       : wantsPreview(input.text) ? { type: 'preview' as const } : undefined);
+    if (!action && groupOrderQuery(input.text)) {
+      const groupSvc = createGroupService(db, clock);
+      const groupCheckoutSvc = createGroupCheckoutService(db, clock);
+      const { groups } = await groupSvc.listGroups(principal.id, { limit: 20 });
+      const placed = groups.filter(g => g.status === 'PLACED');
+      if (placed.length === 0) {
+        events.push({ type: 'assistant', text: t(
+          'You do not have any placed group orders yet. Open Group orders in the sidebar to create or join one.',
+          'Abhi aapka koi placed group order nahi hai. Sidebar se Group orders khol kar naya group bana ya join kar sakte hain.',
+          'अभी आपका कोई प्लेस्ड ग्रुप ऑर्डर नहीं है। साइडबार से Group orders खोलें।'
+        ) });
+        return;
+      }
+      const snapshots = (await Promise.all(
+        placed.slice(0, 5).map(async g => {
+          try {
+            const order = await groupCheckoutSvc.getGroupOrder(principal.id, g.id);
+            return { group: g, order };
+          } catch {
+            return null;
+          }
+        })
+      )).filter((x): x is NonNullable<typeof x> => x !== null);
+      if (snapshots.length === 0) {
+        events.push({ type: 'assistant', text: t(
+          'I could not find an accessible group order for your account. Open Group orders to check your groups.',
+          'Aapke account ke liye koi accessible group order nahi mila. Group orders section check karein.',
+          'आपके खाते के लिए कोई उपलब्ध ग्रुप ऑर्डर नहीं मिला। Group orders देखें।'
+        ) });
+        return;
+      }
+      const active = snapshots.filter(s => s.order.status !== 'DELIVERED' && s.order.status !== 'CANCELLED');
+      const candidates = active.length > 0 ? active : snapshots;
+      if (candidates.length > 1) {
+        const list = candidates
+          .map(s => `${s.group.name ? `${s.group.name} (` : ''}${s.order.restaurant_name}${s.group.name ? ')' : ''} — ${s.order.status.replaceAll('_', ' ')} (₹${s.order.total})`)
+          .join('; ');
+        events.push({ type: 'assistant', text: t(
+          `You have ${candidates.length} group orders: ${list}. Open Group orders or Orders to view full details for the one you want.`,
+          `Aapke ${candidates.length} group orders hain: ${list}. Poori details ke liye Orders ya Group orders kholein.`,
+          `आपके ${candidates.length} ग्रुप ऑर्डर हैं: ${list}। पूरी जानकारी के लिए Orders या Group orders खोलें।`
+        ) });
+        return;
+      }
+      const { group, order } = candidates[0];
+      const byMember = new Map<string, { label: string; total: number; items: string[] }>();
+      for (const c of order.contributions) {
+        const rowItem = byMember.get(c.user_id) ?? { label: c.display_label, total: 0, items: [] };
+        rowItem.total += c.line_total;
+        rowItem.items.push(`${c.quantity} × ${c.dish_name}`);
+        byMember.set(c.user_id, rowItem);
+      }
+      const breakdown = [...byMember.entries()]
+        .map(([uid, info]) => `${uid === principal.id ? `${info.label} (you)` : info.label}: ${info.items.join(', ')} (₹${info.total})`)
+        .join(' · ');
+      const title = group.name ? `${group.name} (${order.restaurant_name})` : order.restaurant_name;
+      if (order.status === 'DELIVERED') {
+        events.push({ type: 'assistant', text: t(
+          `Your group order from ${title} has been delivered! (Simulated delivery) Total: ₹${order.total}. Breakdown: ${breakdown}. Open Group orders to view details.`,
+          `${title} ka group order deliver ho chuka hai! (Simulated delivery) Total: ₹${order.total}. Breakdown: ${breakdown}. Details ke liye Group orders kholein.`,
+          `${title} का ग्रुप ऑर्डर डिलीवर हो चुका है! (सिमुलेटेड डिलीवरी) कुल: ₹${order.total}। विवरण: ${breakdown}।`
+        ) });
+      } else if (order.status === 'CANCELLED') {
+        events.push({ type: 'assistant', text: t(
+          `Your group order from ${title} was cancelled. Open Group orders to view details.`,
+          `${title} ka group order cancel ho gaya tha. Details ke liye Group orders kholein.`,
+          `${title} का ग्रुप ऑर्डर रद्द हो गया था।`
+        ) });
+      } else {
+        const statusText = order.status.replaceAll('_', ' ').toLowerCase();
+        const remainingMin = Math.max(0, Math.round((new Date(order.estimated_delivery_at).getTime() - clock().getTime()) / 60_000));
+        events.push({ type: 'assistant', text: t(
+          `Your group order from ${title} is currently ${statusText} (estimated ~${remainingMin} min, simulated). Total: ₹${order.total}. Breakdown: ${breakdown}. Open Group orders for live tracking.`,
+          `${title} ka group order abhi ${statusText} hai (estimated ~${remainingMin} min, simulated). Total: ₹${order.total}. Breakdown: ${breakdown}. Live tracking ke liye Group orders kholein.`,
+          `${title} का ग्रुप ऑर्डर अभी ${statusText} है (अनुमानित ~${remainingMin} मिनट, सिमुलेटेड)। कुल: ₹${order.total}। विवरण: ${breakdown}।`
+        ) });
+      }
+      return;
+    }
     const clarify = (text: string) => {
       changes.clarification = text;
       events.push({ type: 'clarification', text });
@@ -182,14 +265,41 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       if (!order_id) clarify(request.tool === 'track_order'
         ? t('Which order should I track? Send its order ID.', 'Kaunsa order track karna hai? Uska order ID bhejein.', 'कौन सा ऑर्डर ट्रैक करना है? उसका ऑर्डर आईडी भेजें।')
         : t('Which order should I cancel? Send its order ID.', 'Kaunsa order cancel karna hai? Uska order ID bhejein.', 'कौन सा ऑर्डर रद्द करना है? उसका ऑर्डर आईडी भेजें।'));
-      else events.push({ type: 'order', order: await call(request.tool, { order_id }) });
+      else {
+        const order = await call(request.tool, { order_id });
+        events.push({ type: 'order', order });
+        if (request.tool === 'track_order') {
+          if (order.status === 'DELIVERED') {
+            events.push({ type: 'assistant', text: t(
+              `Your order from ${order.restaurant_name} has been delivered! (Simulated delivery)`,
+              `${order.restaurant_name} se aapka order deliver ho chuka hai! (Simulated delivery)`,
+              `${order.restaurant_name} से आपका ऑर्डर डिलीवर हो चुका है! (सिमुलेटेड डिलीवरी)`
+            ) });
+          } else if (order.status === 'CANCELLED') {
+            events.push({ type: 'assistant', text: t(
+              `Your order from ${order.restaurant_name} was cancelled.`,
+              `${order.restaurant_name} se aapka order cancel ho gaya tha.`,
+              `${order.restaurant_name} से आपका ऑर्डर रद्द हो गया था।`
+            ) });
+          } else {
+            const statusText = order.status.replaceAll('_', ' ').toLowerCase();
+            const remainingMin = Math.max(0, Math.round((new Date(order.estimated_delivery_at).getTime() - clock().getTime()) / 60_000));
+            events.push({ type: 'assistant', text: t(
+              `Your order from ${order.restaurant_name} is currently ${statusText}. Estimated delivery in about ${remainingMin} min (simulated).`,
+              `${order.restaurant_name} se aapka order abhi ${statusText} hai. Simulated estimate ke hisaab se lagbhag ${remainingMin} min lagenge.`,
+              `${order.restaurant_name} से आपका ऑर्डर अभी ${statusText} स्थिति में है। अनुमानित डिलीवरी समय लगभग ${remainingMin} मिनट है (सिमुलेटेड)।`
+            ) });
+          }
+        }
+      }
       return;
     }
     const { city, diet, allergens, budget } = principal.profile;
     const saved = { city, diet, allergens, budget: budget ?? undefined };
     const priorShopping = shoppingConstraints.parse(row.constraints);
     const shopping = !action ? shoppingFromText(input.text, priorShopping) : priorShopping;
-    const answering = row.clarification === foodPreferenceQuestion || row.clarification === cartItemQuestion;
+    const emptyBasketQuestion = 'Your basket is empty right now. Tell me what you’d like to add!';
+    const answering = row.clarification === foodPreferenceQuestion || row.clarification === cartItemQuestion || row.clarification === emptyBasketQuestion;
     if (!action && answering) {
       for (const key of ['discovery_budget', 'max_dish_price', 'max_eta_minutes'] as const) {
         if (priorShopping[key] !== undefined && shopping[key] !== undefined) shopping[key] = Math.min(priorShopping[key], shopping[key]);
@@ -283,6 +393,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       changes.cart = safeCart(cart);
       changes.clarification = null;
       events.push({ type: 'cart', cart });
+      events.push({ type: 'assistant', text: describeCartMutation(lang, action, cart) });
       return;
     }
     const checkout_pending = !updatedConstraints && (row.phase === 'AWAITING_FIRST' || row.phase === 'AWAITING_SECOND');
@@ -294,39 +405,347 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       ));
       return;
     }
+    if (!action && !checkout_pending && looksLikeConfirmation(input.text)) {
+      clarify(t(
+        'There is no active order preview to confirm yet. Ask me to review your order first, and then you can confirm it.',
+        'Abhi koi active order preview nahi hai. Pehle order review karne ko bolein, phir confirm kar sakte hain.',
+        'अभी कोई सक्रिय ऑर्डर प्रीव्यू नहीं है। पहले ऑर्डर रिव्यू करने के लिए कहें, फिर पुष्टि करें।'
+      ));
+      return;
+    }
+    if (!action && isTaskReset(input.text)) {
+      changes.constraints = {};
+      changes.clarification = null;
+      events.push({ type: 'assistant', text: t(
+        'Sure! I’ve reset your search filters (your basket and saved Preferences stay untouched). What are you craving now?',
+        'Theek hai! Search filters reset kar diye hain (aapka basket aur saved Preferences safe hain). Ab kya khane ka mann hai?',
+        'ठीक है! मैंने खोज फ़िल्टर रीसेट कर दिए हैं (आपका बास्केट और सहेजी गई Preferences सुरक्षित हैं)। अब आप क्या खाना चाहते हैं?'
+      ) });
+      return;
+    }
+    if (!action && isClearBudget(input.text)) {
+      changes.clarification = null;
+      events.push({ type: 'assistant', text: t(
+        'Got it — I’ve cleared the temporary budget filter for this chat. Saved Preferences are unchanged.',
+        'Theek hai — is chat ka temporary budget filter hata diya hai. Saved Preferences waise hi rahenge.',
+        'ठीक है — इस चैट का अस्थायी बजट फ़िल्टर हटा दिया गया है। सहेजी गई Preferences वैसी ही हैं।'
+      ) });
+      return;
+    }
+    const basketAsk = !action && !intent && basketQuery(input.text);
+    if (basketAsk) {
+      const cart = await call('view_cart', {});
+      changes.cart = safeCart(cart);
+      changes.clarification = null;
+      events.push({ type: 'cart', cart });
+      if (cart.items.length === 0) {
+        events.push({ type: 'assistant', text: t(
+          'Your basket is empty right now. Tell me what you’re craving and I’ll find some options!',
+          'Aapka basket abhi khali hai. Batao kya khane ka mann hai, badhiya options dhoondh deta hoon!',
+          'आपका बास्केट अभी खाली है। बताएं आप क्या खाना चाहते हैं, मैं विकल्प ढूंढ देता हूँ!'
+        ) });
+      } else if (basketAsk === 'total') {
+        events.push({ type: 'assistant', text: t(
+          `Your basket total is ₹${cart.total}.`,
+          `Aapke basket ka total ₹${cart.total} hai.`,
+          `आपके बास्केट का कुल अमाउंट ₹${cart.total} है।`
+        ) });
+      } else {
+        const summary = cart.items.map(item => `${item.quantity} × ${item.dish.name}`).join(', ');
+        events.push({ type: 'assistant', text: t(
+          `You have ${summary} in your basket. Total is ₹${cart.total}.`,
+          `Aapke basket mein ${summary} hai. Total ₹${cart.total} hai.`,
+          `आपके बास्केट में ${summary} है। कुल अमाउंट ₹${cart.total} है।`
+        ) });
+      }
+      return;
+    }
     async function applyCart(action: Exclude<ProposedAction, { type: 'cancel' }>, snapshot?: McpOutput<'view_cart'>) {
       await state.beforeChange(principal.id, row);
       const cart = await editCart(action, call, policy, principal.profile.revision, snapshot);
       changes.cart = safeCart(cart);
       changes.clarification = null;
       events.push({ type: 'cart', cart });
+      events.push({ type: 'assistant', text: describeCartMutation(lang, action, cart) });
     }
-    if (intent?.kind === 'set' && intent.count > 0) {
+    if ((intent?.kind === 'set' || intent?.kind === 'increment' || intent?.kind === 'decrement') && intent.count > 0) {
       if (/\b(?:if|unless|when)\b/i.test(input.text)) { clarify(cartItemQuestion); return; }
-      const resolved = await resolveAction(intent, [], call, policy);
+      const history = await state.history(principal.id, row.id);
+      const resolved = await resolveAction(intent, history.turns, call, policy);
       if ('question' in resolved) clarify(resolved.question);
       else await applyCart(resolved.action, resolved.cart);
       return;
     }
+    // Fail fast with clear explanation if a minimum dish price conflicts with an explicit total purchase ceiling.
+    if (shopping.min_dish_price !== undefined && shopping.total_limit !== undefined &&
+      (shopping.min_dish_price > shopping.total_limit || (shopping.min_price_exclusive && shopping.min_dish_price === shopping.total_limit))) {
+      clarify(t(
+        `Your minimum dish price (₹${shopping.min_dish_price}) conflicts with your total budget limit (₹${shopping.total_limit}). Would you like to adjust the price filter?`,
+        `Aapka minimum price (₹${shopping.min_dish_price}) aapke total budget limit (₹${shopping.total_limit}) se takra raha hai. Kya price filter badlein?`,
+        `आपका न्यूनतम मूल्य (₹${shopping.min_dish_price}) आपकी कुल बजट सीमा (₹${shopping.total_limit}) से मेल नहीं खाता। क्या मूल्य फ़िल्टर बदलें?`
+      ));
+      return;
+    }
+    const qualitative = !intent && qualitativeCravingTerms(input.text);
+    const advice = !intent && !qualitative && recommendationAdviceRequest(input.text);
+    if (advice) {
+      const history = await state.history(principal.id, row.id);
+      const active = lastSuggestions(history.turns);
+      if (active.length === 0) {
+        clarify(t(
+          'I don’t have current options to compare right now. Tell me what you’re craving and I’ll find fresh picks!',
+          'Abhi compare karne ke liye koi active options nahi hain. Batao kya khane ka mann hai, naye options dikhata hoon!',
+          'अभी तुलना करने के लिए कोई सक्रिय विकल्प नहीं हैं। बताएं आप क्या खाना चाहते हैं, मैं नए विकल्प दिखाता हूँ!'
+        ));
+        return;
+      }
+      const picked = advice === 'fastest'
+        ? [...active].sort((a, b) => a.eta_minutes - b.eta_minutes || a.price - b.price)[0]
+        : [...active].sort((a, b) => a.price - b.price || a.eta_minutes - b.eta_minutes)[0];
+      const reason = advice === 'fastest'
+        ? t(`it arrives soonest (~${picked.eta_minutes} min, ₹${picked.price})`, `ye sabse jaldi aayega (~${picked.eta_minutes} min, ₹${picked.price})`, `यह सबसे जल्दी आएगा (~${picked.eta_minutes} मिनट, ₹${picked.price})`)
+        : t(`it offers the best value at ₹${picked.price} (~${picked.eta_minutes} min)`, `ye ₹${picked.price} mein best value lag raha hai (~${picked.eta_minutes} min)`, `यह ₹${picked.price} में सबसे अच्छा विकल्प है (~${picked.eta_minutes} मिनट)`);
+      events.push({ type: 'suggestions', dishes: [picked] });
+      events.push({ type: 'assistant', text: t(
+        `I’d go with ${picked.name} from ${picked.restaurant_name} — ${reason}. Tap the card if you want me to add it!`,
+        `Main ${picked.restaurant_name} ka ${picked.name} recommend karunga — ${reason}. Pasand aaye toh card se add kar lo!`,
+        `मैं ${picked.restaurant_name} का ${picked.name} सुझाऊँगा — ${reason}। पसंद आए तो कार्ड से जोड़ लें!`
+      ) });
+      return;
+    }
+    const compare = !intent && comparisonTerms(input.text);
+    if (compare) {
+      const [termA, termB] = compare;
+      const [dataA, dataB] = await Promise.all([
+        call('search_restaurants', { ...policy.discover({ dish_name: termA }), page: 1, limit: 10 }),
+        call('search_restaurants', { ...policy.discover({ dish_name: termB }), page: 1, limit: 10 })
+      ]);
+      const pickBest = (list: ReturnType<typeof discoveryDishes>) =>
+        [...list].sort((a, b) => (b.rating - a.rating) || (a.price - b.price) || (a.eta_minutes - b.eta_minutes))[0];
+      const bestA = pickBest(discoveryDishes(dataA));
+      const bestB = pickBest(discoveryDishes(dataB));
+      const picks = [bestA, bestB].filter((d): d is NonNullable<typeof d> => Boolean(d));
+      const options = picks.map(({ id, restaurant_id, restaurant_name, name, price, eta_minutes }) => ({
+        id, restaurant_id,
+        restaurant_name: redact(restaurant_name, privateValues).slice(0, 180),
+        name: redact(name, privateValues).slice(0, 180),
+        price, eta_minutes,
+      }));
+      events.push({ type: 'suggestions', dishes: options });
+      if (bestA && bestB) {
+        const cheaper = bestA.price <= bestB.price ? bestA : bestB;
+        events.push({ type: 'assistant', text: t(
+          `${bestA.name} is ₹${bestA.price} (~${bestA.eta_minutes} min, rating ${bestA.rating}), while ${bestB.name} is ₹${bestB.price} (~${bestB.eta_minutes} min, rating ${bestB.rating}). For price and value, I’d lean toward ${cheaper.name}!`,
+          `${bestA.name} ₹${bestA.price} ka hai (~${bestA.eta_minutes} min), aur ${bestB.name} ₹${bestB.price} ka (~${bestB.eta_minutes} min). Budget aur value ke hisaab se ${cheaper.name} accha rahega!`,
+          `${bestA.name} ₹${bestA.price} (~${bestA.eta_minutes} मिनट) का है, जबकि ${bestB.name} ₹${bestB.price} (~${bestB.eta_minutes} मिनट) का। मूल्य के हिसाब से ${cheaper.name} बेहतर रहेगा!`
+        ) });
+      } else if (bestA || bestB) {
+        const found = bestA ?? bestB;
+        const missing = bestA ? termB : termA;
+        events.push({ type: 'assistant', text: t(
+          `I found ${found.name} (₹${found.price}, ~${found.eta_minutes} min), but no eligible ${missing} options matched right now.`,
+          `${found.name} mil gaya (₹${found.price}, ~${found.eta_minutes} min), par ${missing} ka koi eligible match abhi nahi mila.`,
+          `${found.name} मिल गया (₹${found.price}, ~${found.eta_minutes} मिनट), लेकिन ${missing} का अभी कोई उपयुक्त विकल्प नहीं मिला।`
+        ) });
+      } else {
+        events.push({ type: 'assistant', text: t(
+          `No eligible ${termA} or ${termB} dishes matched your current filters. Want to try another dish?`,
+          `Aapke current filters mein ${termA} ya ${termB} ke options nahi mile. Koi aur dish dekhein?`,
+          `आपके वर्तमान फ़िल्टर में ${termA} या ${termB} के विकल्प नहीं मिले। क्या कोई अन्य डिश देखें?`
+        ) });
+      }
+      changes.clarification = null;
+      return;
+    }
+    if (qualitative) {
+      const searchData = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
+      const all = discoveryDishes(searchData);
+      const matched = all.filter(d => qualitative.terms.some(term => normalized(d.name).includes(term)));
+      const source = matched.length ? matched : all;
+      const seenBase = new Set<string>();
+      const picked = source.filter(d => {
+        const base = normalized(d.name.replace(/\s*\([^()]*\)$/, ''));
+        if (seenBase.has(base)) return false;
+        seenBase.add(base);
+        return true;
+      }).slice(0, 3);
+      const options = picked.map(({ id, restaurant_id, restaurant_name, name, price, eta_minutes }) => ({
+        id, restaurant_id,
+        restaurant_name: redact(restaurant_name, privateValues).slice(0, 180),
+        name: redact(name, privateValues).slice(0, 180),
+        price, eta_minutes,
+      }));
+      events.push({ type: 'suggestions', dishes: options });
+      events.push({ type: 'assistant', text: qualitative.kind === 'light'
+        ? t(
+          'Here are some typically lighter-style options from the catalogue (oil and calorie details are not listed in the dataset).',
+          'Ye kuch comparatively halke-style options hain catalogue se (oil aur calorie info dataset mein listed nahi hai).',
+          'यहाँ कैटलॉग से कुछ तुलनात्मक रूप से हल्के-स्टाइल विकल्प हैं (तेल या कैलोरी जानकारी डेटासेट में उपलब्ध नहीं है)।'
+        )
+        : t(
+          'Here are some heartier options to keep you full!',
+          'Ye kuch badhiya pet-bharne wale options mil gaye hain!',
+          'यहाँ कुछ भरपेट विकल्प हैं!'
+        ) });
+      changes.clarification = null;
+      return;
+    }
+    const wantDifferent = !intent && differentFromPrevious(input.text);
+    if (wantDifferent) {
+      const history = await state.history(principal.id, row.id);
+      const seenIds = new Set<string>();
+      const seenBase = new Set<string>();
+      for (const turn of history.turns) {
+        for (const ev of turn.receipt ?? []) {
+          if (ev.type === 'suggestions') {
+            for (const d of ev.dishes) {
+              seenIds.add(d.id);
+              seenBase.add(normalized(d.name.replace(/\s*\([^()]*\)$/, '')));
+            }
+          }
+        }
+      }
+      const data = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
+      const fresh = discoveryDishes(data).filter(d => {
+        const base = normalized(d.name.replace(/\s*\([^()]*\)$/, ''));
+        return !seenIds.has(d.id) && !seenBase.has(base);
+      });
+      const uniqueBase = new Set<string>();
+      const selected = fresh.filter(d => {
+        const base = normalized(d.name.replace(/\s*\([^()]*\)$/, ''));
+        if (uniqueBase.has(base)) return false;
+        uniqueBase.add(base);
+        return true;
+      }).slice(0, 3);
+      const options = selected.map(({ id, restaurant_id, restaurant_name, name, price, eta_minutes }) => ({
+        id, restaurant_id,
+        restaurant_name: redact(restaurant_name, privateValues).slice(0, 180),
+        name: redact(name, privateValues).slice(0, 180),
+        price, eta_minutes,
+      }));
+      events.push({ type: 'suggestions', dishes: options });
+      events.push({ type: 'assistant', text: options.length
+        ? t('Here are a few different options I haven’t shown yet!', 'Ye kuch alag options hain jo pehle nahi dikhaye the!', 'यहाँ कुछ अलग विकल्प हैं जो पहले नहीं दिखाए गए थे!')
+        : t('No other distinct options match your current filters right now. Want to try a different cuisine or relax a filter?', 'Aapke current filters mein koi aur alag options nahi mile. Koi aur cuisine ya filter try karein?', 'आपके वर्तमान फ़िल्टर में कोई अन्य अलग विकल्प नहीं मिले। क्या कोई अन्य व्यंजन देखें?') });
+      changes.clarification = null;
+      return;
+    }
     const course = !intent && simpleCourseRequest(input.text);
+    const nonVegAsked = !intent && wantsNonVeg(input.text);
+    const effectiveDietFilter: 'nonveg' | undefined =
+      (shopping.diet ?? saved.diet) === 'nonveg' && (nonVegAsked || shopping.preferred_diet === 'nonveg')
+        ? 'nonveg'
+        : undefined;
+    const hunger = !intent && hungerRequest(input.text);
+    const alternativesAsked = !intent && alternativeDishTerms(input.text);
     const rawContextual = !intent ? contextualRequest(input.text) : undefined;
     const contextual = rawContextual && (!course || rawContextual.kind === 'weather' || rawContextual.kind === 'both')
       ? rawContextual : undefined;
     const preference = !intent && !contextual && preferenceRequest(input.text);
+    if (alternativesAsked && !contextual) {
+      const perTerm: ReturnType<typeof discoveryDishes>[] = [];
+      const matchedTerms: string[] = [];
+      const missingTerms: string[] = [];
+      for (const term of alternativesAsked) {
+        const data = await call('search_restaurants', { ...policy.discover({ dish_name: term }), page: 1, limit: 10 });
+        const found = discoveryDishes(data);
+        if (found.length) {
+          matchedTerms.push(term);
+          perTerm.push(found);
+        } else {
+          missingTerms.push(term);
+        }
+      }
+      // Interleave results across matched alternatives for fair variety, deduplicating by dish ID & base name.
+      const seenIds = new Set<string>();
+      const seenBase = new Set<string>();
+      const selected: ReturnType<typeof discoveryDishes> = [];
+      const maxLen = Math.max(0, ...perTerm.map(list => list.length));
+      for (let idx = 0; idx < maxLen && selected.length < 3; idx++) {
+        for (const list of perTerm) {
+          const dish = list[idx];
+          if (!dish || seenIds.has(dish.id)) continue;
+          const base = normalized(dish.name.replace(/\s*\([^()]*\)$/, ''));
+          if (seenBase.has(base)) continue;
+          seenIds.add(dish.id);
+          seenBase.add(base);
+          selected.push(dish);
+          if (selected.length >= 3) break;
+        }
+      }
+      const options = selected.map(({ id, restaurant_id, restaurant_name, name, price, eta_minutes }) => ({
+        id, restaurant_id,
+        restaurant_name: redact(restaurant_name, privateValues).slice(0, 180),
+        name: redact(name, privateValues).slice(0, 180),
+        price, eta_minutes,
+      }));
+      events.push({ type: 'suggestions', dishes: options });
+      const spicyTag = shopping.min_spice && shopping.min_spice >= 3 ? t('spicy ', 'spicy ', 'तीखे ') : '';
+      const budgetCap = shopping.discovery_budget ?? shopping.total_limit ?? shopping.shopping_budget;
+      const budgetTag = budgetCap !== undefined ? t(` under ₹${budgetCap}`, ` ₹${budgetCap} ke andar`, ` ₹${budgetCap} के अंदर`) : '';
+      if (options.length === 0) {
+        const label = alternativesAsked.join(t(' or ', ' ya ', ' या '));
+        events.push({ type: 'assistant', text: t(
+          `No eligible ${spicyTag}${label} dishes matched${budgetTag} right now. Want to try another dish or relax a filter?`,
+          `Abhi${budgetTag} koi eligible ${spicyTag}${label} option nahi mila. Koi aur dish ya cuisine dekhein?`,
+          `अभी${budgetTag} कोई उपयुक्त ${spicyTag}${label} डिश नहीं मिली। क्या कोई और डिश या व्यंजन देखें?`
+        ) });
+      } else if (missingTerms.length > 0) {
+        const foundLabel = matchedTerms.join(', ');
+        const missLabel = missingTerms.join(', ');
+        events.push({ type: 'assistant', text: t(
+          `Found ${spicyTag}${foundLabel} options${budgetTag} — no eligible ${missLabel} matches right now.`,
+          `${spicyTag}${foundLabel} ke options mil gaye${budgetTag} — ${missLabel} mein abhi koi eligible match nahi mila.`,
+          `${spicyTag}${foundLabel} के विकल्प मिल गए${budgetTag} — ${missLabel} में अभी कोई उपयुक्त डिश नहीं मिली।`
+        ) });
+      } else {
+        const foundLabel = matchedTerms.join(t(' and ', ' aur ', ' और '));
+        events.push({ type: 'assistant', text: t(
+          `Here are ${spicyTag}${foundLabel} picks${budgetTag} for you.`,
+          `${spicyTag}${foundLabel} ke ye options${budgetTag} mil gaye hain — pasand aaye toh bata dena!`,
+          `${spicyTag}${foundLabel} के ये विकल्प${budgetTag} उपलब्ध हैं।`
+        ) });
+      }
+      changes.clarification = null;
+      return;
+    }
+    if (nonVegAsked && (shopping.diet ?? saved.diet) !== 'nonveg') {
+      const currentDiet = shopping.diet ?? saved.diet;
+      events.push({ type: 'assistant', text: t(
+        `Your current diet filter is set to ${currentDiet}, so I cannot recommend non-veg dishes. Update your diet in Preferences if you would like to see non-veg options.`,
+        `Aapka current diet filter ${currentDiet} hai, isliye main non-veg dishes nahi dikha sakta. Non-veg options dekhne ke liye Preferences mein diet update karein.`,
+        `आपका वर्तमान डाइट फ़िल्टर ${currentDiet} है, इसलिए मैं नॉन-वेज डिश नहीं दिखा सकता। नॉन-वेज विकल्प देखने के लिए Preferences में डाइट बदलें।`
+      ) });
+      changes.clarification = null;
+      return;
+    }
+    if (hunger && !contextual) {
+      const memory = await abortable(readPreferences(db, principal.id, clock()), signal);
+      const hasHistory = memory.dishes.size > 0 || memory.cuisines.size > 0;
+      const data = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
+      groundDiscovery({ data }, events, undefined, privateValues, false, 'meal',
+        hasHistory ? { memory, explicit: false } : undefined, lang, effectiveDietFilter, shopping);
+      changes.clarification = null;
+      return;
+    }
     if (preference) {
       const memory = await abortable(readPreferences(db, principal.id, clock()), signal);
       const hasHistory = memory.dishes.size > 0 || memory.cuisines.size > 0;
       if (!hasHistory && preference.explicit) {
-        events.push({ type: 'assistant', text: 'I don’t have completed orders to use yet.' });
+        events.push({ type: 'assistant', text: t(
+          'I don’t have completed orders to use yet.',
+          'Abhi koi completed order history nahi hai.',
+          'अभी तक कोई पूर्ण ऑर्डर इतिहास नहीं है।'
+        ) });
         if (!preference.category && !shopping.dish && !shopping.cuisine) {
-          clarify(foodPreferenceQuestion);
+          clarify(t(foodPreferenceQuestion, 'Kaunsi dish ya cuisine khane ka mann hai?', 'आप कौन सी डिश या व्यंजन खाना चाहते हैं?'));
           return;
         }
       }
-      if (hasHistory || preference.explicit) {
+      if (hasHistory || preference.explicit || effectiveDietFilter) {
         const data = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
-        groundDiscovery({ data }, events, preference.category, privateValues, false, preference.category,
-          hasHistory ? { memory, explicit: preference.explicit } : undefined, lang);
+        groundDiscovery({ data }, events, preference.category, privateValues, false, preference.category ?? (effectiveDietFilter ? 'meal' : undefined),
+          hasHistory ? { memory, explicit: preference.explicit } : undefined, lang, effectiveDietFilter, shopping);
         changes.clarification = null;
         return;
       }
@@ -386,9 +805,23 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       changes.clarification = null;
       return;
     }
-    if (course) {
+    const hasNamedDish = !intent && Boolean(requestedDish(input.text));
+    const hasPriorConstraints = Object.keys(priorShopping).length > 0;
+    const isEtaRefinement = updatedConstraints && shopping.max_eta_minutes !== priorShopping.max_eta_minutes;
+    if (!hasNamedDish && !preference && (
+      (course && !isEtaRefinement) ||
+      nonVegAsked ||
+      (hasPriorConstraints && updatedConstraints && !intent && !contextual && !reply &&
+        !isEtaRefinement &&
+        (shopping.discovery_budget !== priorShopping.discovery_budget ||
+          shopping.min_dish_price !== priorShopping.min_dish_price ||
+          shopping.max_dish_price !== priorShopping.max_dish_price ||
+          !isDeepStrictEqual(shopping.exclude_ingredients, priorShopping.exclude_ingredients) ||
+          shopping.min_spice !== priorShopping.min_spice))
+    )) {
       const data = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
-      groundDiscovery({ data }, events, course, privateValues, false, course, undefined, lang);
+      groundDiscovery({ data }, events, course || 'meal', privateValues, false, course || 'meal', undefined, lang,
+        effectiveDietFilter, shopping);
       changes.clarification = null;
       return;
     }
@@ -475,10 +908,26 @@ export function createGenie(db: PrismaClient, config: Config, options: {
         const order = events.findLast(event => event.type === 'order');
         const cart = events.findLast(event => event.type === 'cart');
         const unavailableOrder = observations.some(observation => observation.name === 'track_order' && observation.error);
-        if (order) events.push({ type: 'assistant', text: `Current order status: ${order.order.status.replaceAll('_', ' ').toLowerCase()}.` });
-        else if (cart) events.push({ type: 'assistant', text: `The current cart totals ₹${cart.cart.total}.` });
-        else if (unavailableOrder) events.push({ type: 'assistant', text: 'That order is unavailable for this account.' });
-        else clarify(foodPreferenceQuestion);
+        if (order) events.push({ type: 'assistant', text: t(
+          `Your order is currently ${order.order.status.replaceAll('_', ' ').toLowerCase()}.`,
+          `Aapka order abhi ${order.order.status.replaceAll('_', ' ').toLowerCase()} status mein hai.`,
+          `आपका ऑर्डर अभी ${order.order.status.replaceAll('_', ' ').toLowerCase()} स्थिति में है।`
+        ) });
+        else if (cart) events.push({ type: 'assistant', text: t(
+          `Your basket currently totals ₹${cart.cart.total}.`,
+          `Aapke basket ka current total ₹${cart.cart.total} hai.`,
+          `आपके बास्केट का कुल अमाउंट ₹${cart.cart.total} है।`
+        ) });
+        else if (unavailableOrder) events.push({ type: 'assistant', text: t(
+          'I could not find that order for your account.',
+          'Ye order aapke account mein nahi mila.',
+          'यह ऑर्डर आपके खाते में नहीं मिला।'
+        ) });
+        else clarify(t(
+          foodPreferenceQuestion,
+          'Kaunsi dish ya cuisine khane ka mann hai?',
+          'आप कौन सी डिश या व्यंजन खाना चाहते हैं?'
+        ));
         return;
       }
       if (step === 4) break;
@@ -649,7 +1098,9 @@ function discoveryDishes(data: DiscoveryData) {
 function groundDiscovery(result: DiscoveryResult, events: Receipt, target?: string,
   privateValues: readonly (string | null | undefined)[] = [], alternatives = false, category?: FoodCategory,
   preference?: { memory: Awaited<ReturnType<typeof readPreferences>>; explicit: boolean },
-  lang: ResponseLanguage = 'en') {
+  lang: ResponseLanguage = 'en',
+  dietFilter?: 'nonveg',
+  activeConstraints?: z.output<typeof shoppingConstraints>) {
   const t = (en: string, hinglish: string, hi: string) => lang === 'hi' ? hi : lang === 'hinglish' ? hinglish : en;
   if (result.error && result.error !== 'NOT_FOUND') {
     events.push(problem(result.error, t(
@@ -660,7 +1111,27 @@ function groundDiscovery(result: DiscoveryResult, events: Receipt, target?: stri
     return true;
   }
   const dishes = result.data ? discoveryDishes(result.data) : [];
-  const eligible = category ? dishes.filter(dish => matchesFoodCategory(category, dish.name)) : dishes;
+  const dietEligible = dietFilter === 'nonveg' ? dishes.filter(dish => dish.veg_type === 'nonveg') : dishes;
+  const priceFiltered = dietEligible.filter(dish => {
+    if (activeConstraints?.min_dish_price !== undefined) {
+      if (activeConstraints.min_price_exclusive ? !(dish.price > activeConstraints.min_dish_price) : !(dish.price >= activeConstraints.min_dish_price)) return false;
+    }
+    if (activeConstraints?.max_dish_price !== undefined) {
+      if (activeConstraints.max_price_exclusive ? !(dish.price < activeConstraints.max_dish_price) : !(dish.price <= activeConstraints.max_dish_price)) return false;
+    }
+    return true;
+  });
+  const excludedIngs = activeConstraints?.exclude_ingredients ?? [];
+  const ingFiltered = excludedIngs.length
+    ? priceFiltered.filter(dish => {
+      const normName = normalized(dish.name);
+      return !excludedIngs.some(ing => {
+        if (ing === 'rice') return /\b(?:rice|biryani|pulao|khichdi|fried rice|jeera rice)\b/.test(normName);
+        return normName.includes(ing);
+      });
+    })
+    : priceFiltered;
+  const eligible = category ? ingFiltered.filter(dish => matchesFoodCategory(category, dish.name)) : ingFiltered;
   function top(candidates: typeof dishes) {
     const seen = new Set<string>();
     return (category ? candidates.filter(dish => {
@@ -689,17 +1160,49 @@ function groundDiscovery(result: DiscoveryResult, events: Receipt, target?: stri
   }));
   const safeTarget = redact(target ?? t('this request', 'is request', 'इस अनुरोध'), privateValues);
   events.push({ type: 'suggestions', dishes: options });
+  const dietLabel = dietFilter === 'nonveg' ? t('non-veg ', 'non-veg ', 'नॉन-वेज ') : '';
+  const spicyLabel = activeConstraints?.min_spice && activeConstraints.min_spice >= 3 ? t('spicy ', 'spicy ', 'तीखे ') : '';
+  const budgetCap = activeConstraints?.discovery_budget ?? activeConstraints?.total_limit ?? activeConstraints?.shopping_budget;
+  const minPrice = activeConstraints?.min_dish_price;
+  const maxPrice = activeConstraints?.max_dish_price;
+  const pricePhrase = minPrice !== undefined && maxPrice !== undefined
+    ? t(` between ₹${minPrice} and ₹${maxPrice}`, ` ₹${minPrice}–₹${maxPrice} ke beech`, ` ₹${minPrice}–₹${maxPrice} के बीच`)
+    : minPrice !== undefined
+      ? t(
+        activeConstraints?.min_price_exclusive ? ` above ₹${minPrice}` : ` at least ₹${minPrice}`,
+        activeConstraints?.min_price_exclusive ? ` ₹${minPrice} se upar` : ` kam se kam ₹${minPrice}`,
+        activeConstraints?.min_price_exclusive ? ` ₹${minPrice} से ऊपर` : ` कम से कम ₹${minPrice}`
+      )
+      : maxPrice !== undefined
+        ? t(` under ₹${maxPrice}`, ` ₹${maxPrice} ke andar`, ` ₹${maxPrice} के अंदर`)
+        : budgetCap !== undefined
+          ? t(` under ₹${budgetCap}`, ` ₹${budgetCap} ke andar`, ` ₹${budgetCap} के अंदर`)
+          : '';
+  const excludeNote = excludedIngs.length
+    ? t(` (excluding ${excludedIngs.join(', ')} by dish name)`, ` (dish name se ${excludedIngs.join(', ')} hata ke)`, ` (डिश नाम के आधार पर ${excludedIngs.join(', ')} को छोड़कर)`)
+    : '';
+  const etaPhrase = activeConstraints?.max_eta_minutes !== undefined
+    ? t(` arriving within ${activeConstraints.max_eta_minutes} min`, ` ${activeConstraints.max_eta_minutes} min ke andar`, ` ${activeConstraints.max_eta_minutes} मिनट के अंदर`)
+    : '';
+  const hasSpecificFilter = Boolean(dietLabel || spicyLabel || pricePhrase || etaPhrase || excludeNote);
   events.push({ type: 'assistant', text: options.length
     ? explanation + (alternatives ? t(
-      `No eligible dishes matched “${safeTarget}”. Related alternatives within your restrictions:\n`,
-      `“${safeTarget}” ke liye koi eligible dish nahi mili. Aapke restrictions ke andar ye related options hain:\n`,
-      `“${safeTarget}” के लिए कोई उपयुक्त डिश नहीं मिली। आपके प्रतिबंधों के अंदर ये संबंधित विकल्प हैं:\n`
-    ) : '') +
-      options.map(dish => `${dish.name} (${dish.id}) from ${dish.restaurant_name}, ₹${dish.price}, estimated ${dish.eta_minutes} min`).join('\n')
+      `No eligible dishes matched “${safeTarget}”. Related alternatives within your restrictions — tap any card below to add:`,
+      `“${safeTarget}” ke liye koi eligible dish nahi mili, par ye related options mil gaye — neeche card se add kar lo:`,
+      `“${safeTarget}” के लिए कोई उपयुक्त डिश नहीं मिली, लेकिन ये संबंधित विकल्प उपलब्ध हैं — नीचे कार्ड से जोड़ लें:`
+    ) : hasSpecificFilter ? t(
+      `Here are ${spicyLabel}${dietLabel}options${pricePhrase}${etaPhrase}${excludeNote}.`,
+      `Ye ${spicyLabel}${dietLabel}options${pricePhrase}${etaPhrase}${excludeNote} mil gaye hain!`,
+      `ये ${spicyLabel}${dietLabel}विकल्प${pricePhrase}${etaPhrase}${excludeNote} उपलब्ध हैं।`
+    ) : t(
+      'Here are a few tasty options I picked for you — tap any card below to add it to your basket!',
+      'Ye kuch badhiya options mil gaye hain — jo pasand aaye neeche card se add kar lo!',
+      'यहाँ कुछ बढ़िया विकल्प हैं — जो पसंद आए उसे नीचे कार्ड से जोड़ लें!'
+    ))
     : t(
-      `No eligible dishes matched ${target ? `“${safeTarget}”` : 'this lookup'} with your current restrictions. Which related dish or restaurant would you like me to look up?`,
-      `${target ? `“${safeTarget}”` : 'Is search'} ke liye aapke current restrictions ke andar koi eligible dish nahi mili. Kaunsi related dish ya restaurant dekhna chahenge?`,
-      `${target ? `“${safeTarget}”` : 'इस खोज'} के लिए आपके वर्तमान प्रतिबंधों में कोई उपयुक्त डिश नहीं मिली। आप कौन सी संबंधित डिश या रेस्तरां देखना चाहेंगे?`
+      `No eligible dishes matched ${target ? `“${safeTarget}”` : 'this lookup'}${pricePhrase}${excludeNote} with your current restrictions. Which related dish or restaurant would you like me to look up?`,
+      `${target ? `“${safeTarget}”` : 'Is search'}${pricePhrase}${excludeNote} ke liye aapke current filters mein koi dish nahi mili. Koi aur dish ya restaurant dekhein?`,
+      `${target ? `“${safeTarget}”` : 'इस खोज'}${pricePhrase}${excludeNote} के लिए आपके वर्तमान फ़िल्टर में कोई उपयुक्त डिश नहीं मिली। आप कौन सी अन्य डिश या रेस्तरां देखना चाहेंगे?`
     ) });
   return true;
 }
@@ -780,7 +1283,7 @@ function groundContextualDiscovery(params: {
   events.push({ type: 'suggestions', dishes: options });
   events.push({
     type: 'assistant',
-    text: intro + options.map(dish => `${dish.name} (${dish.id}) from ${dish.restaurant_name}, ₹${dish.price}, estimated ${dish.eta_minutes} min`).join('\n'),
+    text: intro.trim(),
   });
   return true;
 }

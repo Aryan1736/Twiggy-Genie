@@ -61,8 +61,23 @@ async function groupRequest<T>(
   return (await response.json()) as T;
 }
 
+const inFlightGroupLists = new Map<string, Promise<{ groups: GroupSummary[] }>>();
+
 export const groupApi = {
   list(limit = 20, signal?: AbortSignal) {
+    // Coalesce concurrent identical list requests (e.g. bootstrap + GroupOrdersView/OrdersView mount).
+    // If a caller supplies an AbortSignal, only share when not already aborted.
+    const key = `limit=${limit}`;
+    if (!signal) {
+      const existing = inFlightGroupLists.get(key);
+      if (existing) return existing;
+      const promise = groupRequest<{ groups: GroupSummary[] }>(`/api/groups?limit=${encodeURIComponent(String(limit))}`)
+        .finally(() => {
+          if (inFlightGroupLists.get(key) === promise) inFlightGroupLists.delete(key);
+        });
+      inFlightGroupLists.set(key, promise);
+      return promise;
+    }
     return groupRequest<{ groups: GroupSummary[] }>(`/api/groups?limit=${encodeURIComponent(String(limit))}`, { signal });
   },
   async create(

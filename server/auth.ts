@@ -1,3 +1,4 @@
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Prisma, type PrismaClient } from './generated/prisma/client.ts';
 import { argon2id, hash, verify } from 'argon2';
 import { parseCookie } from 'cookie';
@@ -7,7 +8,7 @@ import type { Config } from './config.ts';
 import { withUserWrite } from './commerce/user-transaction.ts';
 import { createCredential, digest } from './credentials.ts';
 import { ApiError, invalidCredentials, unauthenticated } from './errors.ts';
-import { profileData } from './profiles.ts';
+import { profileData, signupProfileData } from './profiles.ts';
 
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const hashOptions = { type: argon2id, memoryCost: 19 * 1024, timeCost: 2, parallelism: 1 } as const;
@@ -124,7 +125,7 @@ export function createAuth(db: PrismaClient, config: Config) {
       try {
         await db.user.create({ data: {
           kind: 'account', email: input.email, password_hash,
-          profile: { create: profileData(input.profile) },
+          profile: { create: signupProfileData(input.profile) },
           sessions: { create: session.data }
         }, select: { id: true } });
       } catch (error) {
@@ -147,6 +148,30 @@ export function createAuth(db: PrismaClient, config: Config) {
       if (!await verify(user.password_hash, input.password)) throw invalidCredentials();
       const session = createCredential(config.SESSION_TTL_SECONDS);
       await db.session.create({ data: { ...session.data, user_id: user.id } });
+      return session.raw;
+    },
+    async demo() {
+      const now = new Date();
+      const maxActiveDemoAccounts = 200;
+      const demoEmailFilter = { startsWith: 'demo-', endsWith: '@demo.twiggy.local' };
+      const demoSessionTtl = Math.min(config.SESSION_TTL_SECONDS, 86_400);
+      await db.session.deleteMany({
+        where: { expires_at: { lte: now }, user: { kind: 'account', email: demoEmailFilter } }
+      });
+      const activeDemoCount = await db.user.count({
+        where: { kind: 'account', email: demoEmailFilter, sessions: { some: { expires_at: { gt: now } } } }
+      });
+      if (activeDemoCount >= maxActiveDemoAccounts) {
+        throw new ApiError(429, 'RATE_LIMITED', 'Too many active demo sessions right now. Try again later.');
+      }
+      const session = createCredential(demoSessionTtl);
+      const email = `demo-${randomUUID()}@demo.twiggy.local`;
+      const password_hash = await hash(randomBytes(32).toString('base64url'), hashOptions);
+      await db.user.create({ data: {
+        kind: 'account', email, password_hash,
+        profile: { create: signupProfileData({ city: 'Bengaluru', diet: 'nonveg', allergens: [] }) },
+        sessions: { create: session.data }
+      }, select: { id: true } });
       return session.raw;
     },
     async logout(req: Request) {

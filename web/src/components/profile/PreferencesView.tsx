@@ -12,7 +12,7 @@ import {
   type ProfilePatchDto,
 } from '../../types/contracts';
 import { ApiClientError } from '../../api/client';
-import { formatAllergen, formatDiet, formatFriendlyError } from '../../utils/format';
+import { defaultDemoAddress, formatAllergen, formatDiet, formatFriendlyError, isSimulatedDemoAddress } from '../../utils/format';
 
 export interface PreferencesViewProps {
   email?: string;
@@ -264,14 +264,42 @@ export function PreferencesView({
             helper="Leave blank to clear your saved default budget."
           />
 
-          <Input
-            label="Delivery address"
-            type="text"
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-            placeholder="Street, area, landmark"
-            helper="Required before checkout (simulated delivery only). Changing address without coordinates resets to city point."
-          />
+          <div className="field">
+            <Input
+              label="Delivery address"
+              type="text"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder={`Demo Residence, ${city}`}
+              helper={
+                isSimulatedDemoAddress(address.trim(), city)
+                  ? 'Simulated delivery address assigned for demo checkout. Edit anytime to use a custom address (simulated delivery only).'
+                  : 'Required before checkout (simulated delivery only). Changing address without coordinates resets to city point.'
+              }
+            />
+            {isSimulatedDemoAddress(profile.address, profile.city) && (
+              <div style={{ marginTop: '6px' }}>
+                <Badge tone="yellow">Simulated demo address</Badge>
+              </div>
+            )}
+            {address.trim() === '' && (
+              <div style={{ marginTop: '6px' }}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={saving || saveDisabled}
+                  onClick={() => {
+                    setAddress(defaultDemoAddress(city));
+                    setError(null);
+                    setSavedMsg(null);
+                  }}
+                >
+                  Use simulated address ({defaultDemoAddress(city)})
+                </Button>
+              </div>
+            )}
+          </div>
 
           <div className="form-grid-2">
             <Input

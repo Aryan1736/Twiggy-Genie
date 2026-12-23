@@ -1,5 +1,7 @@
-import { AlertCircle, HelpCircle, Square, Volume2 } from 'lucide-react';
-import { Badge, Mascot } from '../ui';
+import { useState } from 'react';
+import { AlertCircle, HelpCircle, MapPin, ShoppingBag, Square, Trash2, Volume2 } from 'lucide-react';
+import { Badge, Button, Mascot } from '../ui';
+import { defaultDemoAddress } from '../../utils/format';
 import { DishSuggestionCard } from './DishSuggestionCard';
 import { PreviewCard } from './PreviewCard';
 import { OrderTrackingCard } from '../orders/OrderTrackingCard';
@@ -13,10 +15,12 @@ import type {
   DishSuggestionDto,
   OrderDto,
   PreviewDisplayDto,
+  ProfileDto,
 } from '../../types/contracts';
 
 export interface ChatMessageProps {
   turn: ChatTurnDto;
+  profile?: ProfileDto;
   accountInitial: string;
   cart: CartDto;
   checkoutPhase: CheckoutPhase;
@@ -31,6 +35,9 @@ export interface ChatMessageProps {
   onConfirmPreview: (preview: PreviewDisplayDto) => void;
   onRejectPreview: (preview: PreviewDisplayDto) => void;
   onRequestFreshReview?: () => void;
+  onClearBasket?: () => Promise<void> | void;
+  onUseDemoAddress?: () => Promise<void>;
+  onEditPreferences?: () => void;
   onRefreshOrder: (orderId: string) => void;
   onCancelOrder: (orderId: string) => void;
   synthesisSupported?: boolean;
@@ -72,6 +79,7 @@ function isPreviewStillActive(
 
 export function ChatMessage({
   turn,
+  profile,
   accountInitial,
   cart,
   checkoutPhase,
@@ -86,12 +94,19 @@ export function ChatMessage({
   onConfirmPreview,
   onRejectPreview,
   onRequestFreshReview,
+  onClearBasket,
+  onUseDemoAddress,
+  onEditPreferences,
   onRefreshOrder,
   onCancelOrder,
   synthesisSupported = false,
   speakingKey = null,
   onToggleSpeak,
 }: ChatMessageProps) {
+  const [confirmClearBasket, setConfirmClearBasket] = useState(false);
+  const [savingDemoAddress, setSavingDemoAddress] = useState(false);
+  const [demoAddressSaved, setDemoAddressSaved] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const events = turn.events.map((f) => f.event);
   const traceItems = buildToolTraceItems(events);
   const assistantMessages = events.filter((e) => e.type === 'assistant');
@@ -231,27 +246,190 @@ export function ChatMessage({
             );
           })}
 
-          {errorEvents.map((err, idx) => (
-            <div
-              className="msg-genie-bubble"
-              key={`err-${idx}`}
-              role="alert"
-              style={{
-                backgroundColor: 'var(--color-danger-bg)',
-                border: '1.5px solid var(--color-danger)',
-                color: 'var(--color-danger)',
-                display: 'flex',
-                gap: '8px',
-                alignItems: 'flex-start',
-              }}
-            >
-              <AlertCircle size={18} strokeWidth={2.2} style={{ flexShrink: 0, marginTop: '2px' }} />
-              <div>
-                <div style={{ fontWeight: 700 }}>{err.code}</div>
-                <div style={{ fontSize: '14px' }}>{err.message}</div>
+          {errorEvents.map((err, idx) => {
+            if (err.code === 'CART_CONFLICT') {
+              const hasItems = cart.items.length > 0;
+              return (
+                <div
+                  className="msg-genie-bubble"
+                  key={`err-${idx}`}
+                  role="alert"
+                  style={{
+                    backgroundColor: 'var(--color-pale-yellow)',
+                    border: '1.5px solid var(--color-ink)',
+                    color: 'var(--color-ink)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                  }}
+                >
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
+                    <ShoppingBag size={18} strokeWidth={2.2} style={{ flexShrink: 0, marginTop: '2px' }} />
+                    <div>
+                      <div style={{ fontWeight: 800 }}>Your basket has dishes from another restaurant</div>
+                      <div style={{ fontSize: '14px', marginTop: '2px' }}>
+                        Genie keeps one restaurant per order. You can keep your current basket, or clear it first if you&apos;d like to switch.
+                      </div>
+                    </div>
+                  </div>
+                  {hasItems && onClearBasket && (
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      {!confirmClearBasket ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={actionsDisabled}
+                          onClick={() => setConfirmClearBasket(true)}
+                        >
+                          <Trash2 size={14} strokeWidth={2.2} aria-hidden="true" />
+                          <span>Clear basket to switch</span>
+                        </Button>
+                      ) : (
+                        <>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            disabled={actionsDisabled}
+                            onClick={() => {
+                              setConfirmClearBasket(false);
+                              void onClearBasket();
+                            }}
+                          >
+                            <span>Confirm clear basket</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={actionsDisabled}
+                            onClick={() => setConfirmClearBasket(false)}
+                          >
+                            <span>Keep current basket</span>
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  <div style={{ fontSize: '12.5px', color: 'var(--color-muted-ink)' }}>
+                    Technical details are available in Genie&apos;s Activity above.
+                  </div>
+                </div>
+              );
+            }
+
+            if (err.code === 'ADDRESS_REQUIRED') {
+              const demoAddress = profile ? defaultDemoAddress(profile.city) : 'Demo Residence';
+              const hasAddressNow = Boolean(profile?.address);
+              return (
+                <div
+                  className="msg-genie-bubble"
+                  key={`err-${idx}`}
+                  role="alert"
+                  style={{
+                    backgroundColor: 'var(--color-pale-yellow)',
+                    border: '1.5px solid var(--color-ink)',
+                    color: 'var(--color-ink)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                  }}
+                >
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
+                    <MapPin size={18} strokeWidth={2.2} style={{ flexShrink: 0, marginTop: '2px' }} />
+                    <div>
+                      <div style={{ fontWeight: 800 }}>
+                        {hasAddressNow ? 'Delivery address saved' : 'Add a delivery address to review your order'}
+                      </div>
+                      <div style={{ fontSize: '14px', marginTop: '2px' }}>
+                        {hasAddressNow
+                          ? `Using "${profile?.address}" (simulated delivery only). Request a fresh order preview when ready.`
+                          : 'Before Genie can prepare an order preview, save a delivery address. You can use a simulated demo address or enter your own in Preferences.'}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    {!hasAddressNow && onUseDemoAddress && (
+                      <Button
+                        type="button"
+                        variant="haldi"
+                        size="sm"
+                        disabled={actionsDisabled || savingDemoAddress}
+                        onClick={async () => {
+                          setRecoveryError(null);
+                          setSavingDemoAddress(true);
+                          try {
+                            await onUseDemoAddress();
+                            setDemoAddressSaved(true);
+                          } catch {
+                            setRecoveryError('Could not save the demo address. Please try again or use Preferences.');
+                          } finally {
+                            setSavingDemoAddress(false);
+                          }
+                        }}
+                      >
+                        <MapPin size={14} strokeWidth={2.2} aria-hidden="true" />
+                        <span>{savingDemoAddress ? 'Saving…' : `Use demo address (${demoAddress})`}</span>
+                      </Button>
+                    )}
+                    {(hasAddressNow || demoAddressSaved) && onRequestFreshReview && (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        disabled={actionsDisabled}
+                        onClick={onRequestFreshReview}
+                      >
+                        <span>Review order</span>
+                      </Button>
+                    )}
+                    {onEditPreferences && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={actionsDisabled}
+                        onClick={onEditPreferences}
+                      >
+                        <span>Update in Preferences</span>
+                      </Button>
+                    )}
+                  </div>
+                  {recoveryError && (
+                    <div style={{ fontSize: '13px', color: 'var(--color-danger)' }}>
+                      {recoveryError}
+                    </div>
+                  )}
+                  <div style={{ fontSize: '12.5px', color: 'var(--color-muted-ink)' }}>
+                    Technical details are available in Genie&apos;s Activity above.
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div
+                className="msg-genie-bubble"
+                key={`err-${idx}`}
+                role="alert"
+                style={{
+                  backgroundColor: 'var(--color-danger-bg)',
+                  border: '1.5px solid var(--color-danger)',
+                  color: 'var(--color-danger)',
+                  display: 'flex',
+                  gap: '8px',
+                  alignItems: 'flex-start',
+                }}
+              >
+                <AlertCircle size={18} strokeWidth={2.2} style={{ flexShrink: 0, marginTop: '2px' }} />
+                <div>
+                  <div style={{ fontWeight: 700 }}>{err.code}</div>
+                  <div style={{ fontSize: '14px' }}>{err.message}</div>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>

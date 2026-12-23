@@ -4,11 +4,14 @@ import { mcpTools } from './mcp.ts';
 
 const preference = z.string().trim().min(1).max(100);
 export const shoppingConstraints = z.strictObject({
-  diet: diet.optional(), allergens: allergens.optional(), shopping_budget: budget.optional(),
+  diet: diet.optional(), preferred_diet: diet.optional(), allergens: allergens.optional(), shopping_budget: budget.optional(),
   unverified_allergy: z.literal(true).optional(),
   discovery_budget: budget.optional(), total_limit: budget.optional(), min_spice: z.number().int().min(0).max(5).optional(),
   max_eta_minutes: z.number().int().min(0).max(1440).optional(),
-  max_dish_price: budget.optional(), cuisine: preference.optional(), dish: preference.optional(),
+  min_dish_price: budget.optional(), min_price_exclusive: z.boolean().optional(),
+  max_dish_price: budget.optional(), max_price_exclusive: z.boolean().optional(),
+  exclude_ingredients: z.array(z.string().trim().min(1).max(40)).max(10).optional(),
+  cuisine: preference.optional(), dish: preference.optional(),
   quantity: mcpTools.add_to_cart.input.shape.quantity.optional(),
   substitutions: z.array(z.strictObject({ from: dishId, to: dishId })).max(10).optional()
 });

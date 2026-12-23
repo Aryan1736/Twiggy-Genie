@@ -8,12 +8,21 @@ import {
   OrderStreamManager,
   type OrderStreamState,
 } from './api/order-stream';
+import { groupApi } from './api/group-client';
+import { GroupStreamManager } from './api/group-stream';
+import type { GroupOrderSnapshot, GroupSummary } from '../../shared/group.ts';
 import { mergeFrames, streamGenieMessage } from './api/sse';
 import { AuthView } from './components/auth/AuthView';
 import { GroupOrdersView } from './components/groups/GroupOrdersView';
 import { PreferencesView } from './components/profile/PreferencesView';
 import { ExploreView } from './components/explore/ExploreView';
-import { OrdersView } from './components/orders/OrdersView';
+import { OrdersView, type GroupOrderEntry } from './components/orders/OrdersView';
+import {
+  DeliveryCelebrationModal,
+  OrderStatusToast,
+  type CelebrationOrder,
+  type OrderToastItem,
+} from './components/orders/DeliveryCelebration';
 import { BasketPanel } from './components/basket/BasketPanel';
 import { ActiveChatView } from './components/chat/ActiveChatView';
 import { ChatComposer } from './components/chat/ChatComposer';
@@ -38,6 +47,7 @@ import type {
 import {
   accountInitialFromEmail,
   createEmptyCart,
+  defaultDemoAddress,
   deriveConversationLabel,
   formatFriendlyError,
 } from './utils/format';
@@ -92,6 +102,25 @@ function writePendingSubmission(userId: string | null, value: PendingSubmission 
   }
 }
 
+function readAckDeliveries(userId: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(`twiggy-ack-deliveries:${userId}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((v): v is string => typeof v === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function writeAckDeliveries(userId: string, ids: Set<string>) {
+  try {
+    localStorage.setItem(`twiggy-ack-deliveries:${userId}`, JSON.stringify([...ids].slice(-100)));
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
 export function App() {
   const [authState, setAuthState] = useState<'loading' | 'signed_out' | 'signed_in'>('loading');
   const [authNotice, setAuthNotice] = useState<string | null>(null);
@@ -130,7 +159,20 @@ export function App() {
   const [profileBusy, setProfileBusy] = useState(false);
   const [restaurantNames, setRestaurantNames] = useState<Record<string, string>>({});
   const [knownOrdersById, setKnownOrdersById] = useState<Record<string, OrderDto>>({});
+  const [groupOrders, setGroupOrders] = useState<GroupOrderEntry[]>([]);
+  const [groupOrdersLoading, setGroupOrdersLoading] = useState(false);
+  const [groupOrdersError, setGroupOrdersError] = useState<string | null>(null);
+  const [initialGroupId, setInitialGroupId] = useState<string | null>(null);
   const [orderStreamStates, setOrderStreamStates] = useState<Record<string, OrderStreamState>>({});
+  const [activeToast, setActiveToast] = useState<OrderToastItem | null>(null);
+  const [deliveryQueue, setDeliveryQueue] = useState<CelebrationOrder[]>([]);
+  const [ordersUnread, setOrdersUnread] = useState(false);
+  const ackDeliveriesRef = useRef<Set<string>>(new Set());
+  const shownOrderToastsRef = useRef<Set<string>>(new Set());
+  const toastTimerRef = useRef<number | null>(null);
+  const prevOrderStatusRef = useRef<Map<string, OrderDto['status']>>(new Map());
+  const groupStreamsRef = useRef<Map<string, GroupStreamManager>>(new Map());
+  const groupOrdersSeqRef = useRef(0);
   const [refreshingOrderId, setRefreshingOrderId] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
 
@@ -164,6 +206,9 @@ export function App() {
   const historyRequest = useRef<AbortController | null>(null);
   const listRequest = useRef<AbortController | null>(null);
   const cartRequest = useRef<AbortController | null>(null);
+  const cartSeqRef = useRef(0);
+  const cartVersionRef = useRef(0);
+  const cartIdRef = useRef<string | null>(null);
   const contextRequest = useRef<AbortController | null>(null);
   const contextSeqRef = useRef(0);
   const contextFetchedAt = useRef(0);
@@ -189,6 +234,26 @@ export function App() {
     activeConvRef.current = null;
     sendingRef.current = false;
     profileBusyRef.current = false;
+    cartSeqRef.current++;
+    cartVersionRef.current = 0;
+    cartIdRef.current = null;
+    ackDeliveriesRef.current = new Set();
+    shownOrderToastsRef.current = new Set();
+    prevOrderStatusRef.current = new Map();
+    groupOrdersSeqRef.current++;
+    for (const mgr of groupStreamsRef.current.values()) mgr.reset();
+    groupStreamsRef.current.clear();
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setActiveToast(null);
+    setDeliveryQueue([]);
+    setOrdersUnread(false);
+    setGroupOrders([]);
+    setGroupOrdersLoading(false);
+    setGroupOrdersError(null);
+    setInitialGroupId(null);
     retryAfter.current = 0;
     setHistoryLoading(false);
     setConversationsLoading(false);
@@ -249,10 +314,72 @@ export function App() {
     };
   }, [resetUserScopedState]);
 
+  const processOrderLifecycle = useCallback((order: {
+    id: string;
+    status: OrderDto['status'];
+    restaurant_name: string;
+    total: number;
+    items: { name: string; quantity: number }[];
+    isGroupOrder?: boolean;
+    groupId?: string;
+  }) => {
+    const uid = userIdRef.current;
+    const prevStatus = prevOrderStatusRef.current.get(order.id);
+    prevOrderStatusRef.current.set(order.id, order.status);
+
+    if (prevStatus && prevStatus !== order.status) {
+      if (order.status === 'PREPARING' || order.status === 'OUT_FOR_DELIVERY') {
+        const toastKey = `${order.id}:${order.status}`;
+        if (!shownOrderToastsRef.current.has(toastKey)) {
+          shownOrderToastsRef.current.add(toastKey);
+          setActiveToast({
+            id: toastKey,
+            orderId: order.id,
+            groupId: order.groupId,
+            isGroupOrder: order.isGroupOrder,
+            status: order.status,
+            restaurantName: order.restaurant_name,
+          });
+          if (order.status === 'OUT_FOR_DELIVERY') setOrdersUnread(true);
+          if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+          toastTimerRef.current = window.setTimeout(() => {
+            setActiveToast((curr) => (curr?.id === toastKey ? null : curr));
+            toastTimerRef.current = null;
+          }, 6000);
+        }
+      } else if (order.status === 'DELIVERED') {
+        if (!ackDeliveriesRef.current.has(order.id)) {
+          const entry: CelebrationOrder = {
+            id: order.id,
+            restaurant_name: order.restaurant_name,
+            total: order.total,
+            items: order.items,
+            isGroupOrder: order.isGroupOrder,
+            groupId: order.groupId,
+          };
+          setDeliveryQueue((q) => (q.some((o) => o.id === order.id) ? q : [...q, entry]));
+          setOrdersUnread(true);
+        }
+      }
+    } else if (!prevStatus && order.status === 'DELIVERED' && uid) {
+      if (!ackDeliveriesRef.current.has(order.id)) {
+        ackDeliveriesRef.current.add(order.id);
+        writeAckDeliveries(uid, ackDeliveriesRef.current);
+      }
+    }
+  }, []);
+
   const rememberOrders = useCallback((orders: OrderDto[]) => {
     if (orders.length === 0) return;
     for (const order of orders) {
       orderStreamRef.current?.notifyOrder(order);
+      processOrderLifecycle({
+        id: order.id,
+        status: order.status,
+        restaurant_name: order.restaurant_name,
+        total: order.total,
+        items: order.items,
+      });
     }
     setKnownOrdersById((previous) => {
       let changed = false;
@@ -265,6 +392,128 @@ export function App() {
       }
       return changed ? next : previous;
     });
+  }, [processOrderLifecycle]);
+
+  const refreshGroupOrders = useCallback(async () => {
+    const session = sessionRef.current;
+    const uid = userIdRef.current;
+    if (!uid || session.signal.aborted) return;
+    const seq = ++groupOrdersSeqRef.current;
+    setGroupOrdersLoading(true);
+    setGroupOrdersError(null);
+    try {
+      const { groups } = await groupApi.list(20, AbortSignal.any([session.signal, AbortSignal.timeout(10_000)]));
+      if (session.signal.aborted || userIdRef.current !== uid || seq !== groupOrdersSeqRef.current) return;
+      const placed: GroupSummary[] = groups.filter((g) => g.status === 'PLACED');
+      const loaded = await Promise.all(
+        placed.map(async (group): Promise<GroupOrderEntry | null> => {
+          try {
+            const order: GroupOrderSnapshot = await groupApi.getOrder(
+              group.id,
+              AbortSignal.any([session.signal, AbortSignal.timeout(10_000)])
+            );
+            return { group, order };
+          } catch {
+            return null;
+          }
+        })
+      );
+      if (session.signal.aborted || userIdRef.current !== uid || seq !== groupOrdersSeqRef.current) return;
+      const entries = loaded.filter((x): x is GroupOrderEntry => x !== null);
+      for (const { group, order } of entries) {
+        processOrderLifecycle({
+          id: order.id,
+          status: order.status,
+          restaurant_name: order.restaurant_name,
+          total: order.total,
+          items: order.items,
+          isGroupOrder: true,
+          groupId: group.id,
+        });
+      }
+      setGroupOrders(entries);
+    } catch (err) {
+      if (session.signal.aborted || seq !== groupOrdersSeqRef.current) return;
+      if (err instanceof ApiClientError && err.status === 401) {
+        handleAuthExpired();
+        return;
+      }
+      setGroupOrdersError('Could not load group orders right now.');
+    } finally {
+      if (!session.signal.aborted && seq === groupOrdersSeqRef.current) {
+        setGroupOrdersLoading(false);
+      }
+    }
+  }, [handleAuthExpired, processOrderLifecycle]);
+
+  useEffect(() => {
+    if (authState !== 'signed_in') {
+      for (const mgr of groupStreamsRef.current.values()) mgr.reset();
+      groupStreamsRef.current.clear();
+      return;
+    }
+    // Bounded global SSE tracking for active non-terminal placed group orders (max 4 concurrent streams).
+    const activePlaced = groupOrders
+      .filter((entry) => entry.order.status !== 'DELIVERED' && entry.order.status !== 'CANCELLED')
+      .slice(0, 4);
+    const desiredIds = new Set(activePlaced.map((e) => e.group.id));
+    for (const [gid, mgr] of groupStreamsRef.current.entries()) {
+      if (!desiredIds.has(gid)) {
+        mgr.reset();
+        groupStreamsRef.current.delete(gid);
+      }
+    }
+    for (const { group } of activePlaced) {
+      if (groupStreamsRef.current.has(group.id)) continue;
+      const mgr = new GroupStreamManager({
+        onFrame: () => {
+          const session = sessionRef.current;
+          const uid = userIdRef.current;
+          if (!uid || session.signal.aborted) return;
+          void groupApi.getOrder(group.id, AbortSignal.any([session.signal, AbortSignal.timeout(10_000)]))
+            .then((order) => {
+              if (session.signal.aborted || userIdRef.current !== uid) return;
+              processOrderLifecycle({
+                id: order.id,
+                status: order.status,
+                restaurant_name: order.restaurant_name,
+                total: order.total,
+                items: order.items,
+                isGroupOrder: true,
+                groupId: group.id,
+              });
+              setGroupOrders((prev) =>
+                prev.map((e) => (e.group.id === group.id ? { ...e, order } : e))
+              );
+            })
+            .catch(() => undefined);
+        },
+        onStateChange: () => undefined,
+        onAuthExpired: () => {
+          if (!sessionRef.current.signal.aborted) handleAuthExpired();
+        },
+        onAccessRevoked: () => {
+          const target = groupStreamsRef.current.get(group.id);
+          target?.reset();
+          groupStreamsRef.current.delete(group.id);
+          setGroupOrders((prev) => prev.filter((e) => e.group.id !== group.id));
+        },
+      });
+      groupStreamsRef.current.set(group.id, mgr);
+      mgr.connect(group.id);
+    }
+  }, [authState, groupOrders, handleAuthExpired, processOrderLifecycle]);
+
+  useEffect(() => () => {
+    for (const mgr of groupStreamsRef.current.values()) mgr.reset();
+    groupStreamsRef.current.clear();
+  }, []);
+
+  const acknowledgeDelivery = useCallback((orderId: string) => {
+    const uid = userIdRef.current;
+    ackDeliveriesRef.current.add(orderId);
+    if (uid) writeAckDeliveries(uid, ackDeliveriesRef.current);
+    setDeliveryQueue((q) => q.filter((o) => o.id !== orderId));
   }, []);
 
   useEffect(() => {
@@ -321,20 +570,37 @@ export function App() {
     rememberOrders(foundOrders);
   }, [rememberOrders]);
 
+  const applyAuthoritativeCart = useCallback((latest: CartDto) => {
+    const sameCart = latest.id === cartIdRef.current;
+    if (sameCart && latest.version < cartVersionRef.current) return;
+    if (!sameCart && cartIdRef.current === null && latest.id === null && latest.version === 0) return;
+    cartIdRef.current = latest.id;
+    cartVersionRef.current = latest.version;
+    setCart((prev) => {
+      const preservedName = latest.restaurant_name
+        ?? (latest.restaurant_id && latest.restaurant_id === prev.restaurant_id ? prev.restaurant_name : undefined);
+      return preservedName ? { ...latest, restaurant_name: preservedName } : latest;
+    });
+    setCartReady(true);
+  }, []);
+
   const refreshCart = useCallback(async () => {
     const session = sessionRef.current;
     cartRequest.current?.abort();
     const request = new AbortController();
     cartRequest.current = request;
+    const seq = ++cartSeqRef.current;
     const signal = AbortSignal.any([session.signal, request.signal, AbortSignal.timeout(10_000)]);
     try {
       const latest = await cartApi.get(signal);
-      if (signal.aborted) return;
+      if (signal.aborted || seq !== cartSeqRef.current) return;
+      cartIdRef.current = latest.id;
+      cartVersionRef.current = latest.version;
       setCart(latest);
       setCartReady(true);
       return latest;
     } catch (err) {
-      if (session.signal.aborted || request.signal.aborted) return;
+      if (session.signal.aborted || request.signal.aborted || seq !== cartSeqRef.current) return;
       setCartReady(false);
       if (err instanceof ApiClientError && err.status === 401) handleAuthExpired();
     }
@@ -475,6 +741,7 @@ export function App() {
       const meData = await meApi.get(session.signal);
       if (session.signal.aborted) return;
       userIdRef.current = meData.id;
+      ackDeliveriesRef.current = readAckDeliveries(meData.id);
       try {
         for (const key of Object.keys(sessionStorage)) {
           if (key.startsWith('twiggy-ui-meta:')) sessionStorage.removeItem(key);
@@ -499,6 +766,7 @@ export function App() {
       void refreshCart();
       void loadConversations();
       void refreshContext(meData.profile.city);
+      void refreshGroupOrders();
     } catch (err) {
       if (session.signal.aborted) return;
       if (err instanceof ApiClientError && err.status === 401) {
@@ -507,7 +775,7 @@ export function App() {
       }
       resetUserScopedState('Could not reach the backend server. Try signing in again.');
     }
-  }, [loadConversation, loadConversations, refreshCart, refreshContext, resetUserScopedState, setPendingPersisted]);
+  }, [loadConversation, loadConversations, refreshCart, refreshContext, refreshGroupOrders, resetUserScopedState, setPendingPersisted]);
 
   useEffect(() => {
     void bootstrapSession();
@@ -674,6 +942,10 @@ export function App() {
           events: mergeFrames(turn.events, [frame]),
         } : turn));
         if (frame.event.type === 'order') rememberOrders([frame.event.order]);
+        if (frame.event.type === 'cart') {
+          ++cartSeqRef.current;
+          applyAuthoritativeCart(frame.event.cart);
+        }
       }, AbortSignal.any([signal, AbortSignal.timeout(65_000)]));
       if (signal.aborted) return;
       if (result.receivedDone) await settleSubmission(targetConvId, signal);
@@ -709,7 +981,7 @@ export function App() {
         setSending(false);
       }
     }
-  }, [activePreview, cart, cartReady, checkoutPhase, handleAuthExpired, historyLoading, loadConversation, refreshCart, rememberOrders,
+  }, [activePreview, applyAuthoritativeCart, cart, cartReady, checkoutPhase, handleAuthExpired, historyLoading, loadConversation, refreshCart, rememberOrders,
     setPendingPersisted, settleSubmission, showRecoveryResult]);
 
   const checkPending = useCallback(async (pending: PendingSubmission) => {
@@ -998,8 +1270,16 @@ export function App() {
       manager.reset();
       return;
     }
-    manager.sync(visibleOrdersForLiveTracking);
-  }, [authState, visibleOrdersForLiveTracking]);
+    // Keep active non-terminal orders streaming globally so lifecycle toasts and delivery celebration
+    // fire even when the user navigates to Explore, another conversation, or Preferences.
+    const merged = [...visibleOrdersForLiveTracking];
+    for (const order of Object.values(knownOrdersById)) {
+      if (order.status !== 'DELIVERED' && order.status !== 'CANCELLED' && !merged.some((o) => o.id === order.id)) {
+        merged.push(order);
+      }
+    }
+    manager.sync(merged);
+  }, [authState, knownOrdersById, visibleOrdersForLiveTracking]);
 
   const showingWelcome = activeSection === 'chat' && turns.length === 0 && !historyLoading;
 
@@ -1041,9 +1321,11 @@ export function App() {
       profile={me.profile}
       switchingDisabled={sending}
       showMascot={showMascot}
+      unreadOrders={ordersUnread}
       onNewCraving={handleNewCraving}
       onNavigate={(section) => {
         setActiveSection(section);
+        if (section === 'orders') setOrdersUnread(false);
         setMenuOpen(false);
         setNotice(null);
       }}
@@ -1199,6 +1481,8 @@ export function App() {
                 onConfirmPreview={handleConfirmPreview}
                 onRejectPreview={handleRejectPreview}
                 onRequestFreshReview={handleReviewOrder}
+                onClearBasket={handleClearBasket}
+                onUseDemoAddress={() => handleSaveProfile({ address: defaultDemoAddress(me.profile.city) })}
                 onRecoverPlacement={handleRecoverPlacement}
                 onRefreshOrder={(id) => void handleRefreshOrder(id)}
                 onCancelOrder={(id) => void handleCancelOrder(id)}
@@ -1223,6 +1507,8 @@ export function App() {
                 currentUserId={me.id}
                 accountEmail={me.email}
                 pendingInviteToken={pendingInviteToken}
+                initialGroupId={initialGroupId}
+                onClearInitialGroup={() => setInitialGroupId(null)}
                 onClearInviteToken={() => setPendingInviteToken(null)}
                 onAuthExpired={expireViewSession}
                 onBackToChat={() => setActiveSection('chat')}
@@ -1232,6 +1518,10 @@ export function App() {
             {activeSection === 'orders' && (
               <OrdersView
                 knownOrders={knownOrdersList}
+                groupOrders={groupOrders}
+                groupOrdersLoading={groupOrdersLoading}
+                groupOrdersError={groupOrdersError}
+                currentUserId={me.id}
                 orderStreamStates={orderStreamStates}
                 refreshingOrderId={refreshingOrderId}
                 cancellingOrderId={cancellingOrderId}
@@ -1239,6 +1529,11 @@ export function App() {
                   if (!viewSession.signal.aborted) rememberOrders([order]);
                 }}
                 onHistoryOrders={rememberHistoryOrders}
+                onRefreshGroupOrders={refreshGroupOrders}
+                onOpenGroup={(gid) => {
+                  setInitialGroupId(gid);
+                  setActiveSection('groups');
+                }}
                 cancelDisabled={actionsDisabled}
                 onRefreshOrder={(id) => void handleRefreshOrder(id)}
                 onCancelOrder={(id) => void handleCancelOrder(id)}
@@ -1353,6 +1648,37 @@ export function App() {
       >
         {basketContent(false)}
       </MobileDrawer>
+
+      <OrderStatusToast
+        toast={activeToast}
+        onDismiss={() => setActiveToast(null)}
+        onViewOrders={() => {
+          const targetGroup = activeToast?.isGroupOrder ? activeToast.groupId : undefined;
+          setActiveToast(null);
+          setOrdersUnread(false);
+          if (targetGroup) {
+            setInitialGroupId(targetGroup);
+            setActiveSection('groups');
+          } else {
+            setActiveSection('orders');
+          }
+        }}
+      />
+
+      <DeliveryCelebrationModal
+        order={deliveryQueue[0] ?? null}
+        onAcknowledge={acknowledgeDelivery}
+        onViewOrder={(order) => {
+          acknowledgeDelivery(order.id);
+          setOrdersUnread(false);
+          if (order.isGroupOrder && order.groupId) {
+            setInitialGroupId(order.groupId);
+            setActiveSection('groups');
+          } else {
+            setActiveSection('orders');
+          }
+        }}
+      />
     </div>
   );
 }

@@ -433,7 +433,7 @@ test('scripted model write proposals cannot forge consent, budget, cart edits or
   } };
   const lookup = await newHost({ provider: cross }).send(a.req, id, message('Try looking up an order'));
   assert(lookup.some(event => event.type === 'tool' && event.name === 'track_order' && event.code === 'NOT_FOUND'));
-  assert(lookup.some(event => event.type === 'assistant' && event.text === 'That order is unavailable for this account.'));
+  assert(lookup.some(event => event.type === 'assistant' && /(?:unavailable|could not find that order)/i.test(event.text)));
   assert(!lookup.some(event => event.type === 'order'));
   assert((await newHost({ provider: cross }).send(a.req, id, message('Track that order'))).some(event => event.type === 'clarification'));
   assert.equal((await a.rest('/api/cart')).total, 272);

@@ -8,6 +8,7 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
+import { z } from 'zod';
 import { evalInput, profilePatch } from '../shared/http.ts';
 import { createAuth } from './auth.ts';
 import { addItem, clearCart, setItemQuantity, viewCart } from './commerce/cart.ts';
@@ -117,6 +118,7 @@ export function createApp(db: PrismaClient, config: Config, log = console.info, 
 
   const json = express.json({ limit: '16kb', inflate: false });
   const loginLimit = limitRequests(20);
+  const demoLimit = limitRequests(10);
   const evalLimit = limitRequests(config.EVAL_RATE_LIMIT);
   const mcpHosts = [new URL(config.APP_ORIGIN).hostname];
   const loopbackHosts = ['localhost', '127.0.0.1', '[::1]'];
@@ -172,6 +174,10 @@ export function createApp(db: PrismaClient, config: Config, log = console.info, 
   app.post('/api/auth/login', loginLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
     sendSession(res, await auth.login(req.body), 204);
   });
+  app.post('/api/auth/demo', demoLimit, loginLimit, protectBrowserWrite, jsonOnly, json, async (req, res) => {
+    z.strictObject({}).parse(req.body);
+    sendSession(res, await auth.demo(), 201);
+  });
   app.post('/api/auth/logout', protectBrowserWrite, async (req, res) => {
     await auth.logout(req);
     res.clearCookie(auth.cookieName, auth.cookieOptions).status(204).end();
@@ -220,7 +226,13 @@ export function createApp(db: PrismaClient, config: Config, log = console.info, 
   });
   app.get('/api/cart', async (req, res) => {
     const { id } = await auth.authenticate(req);
-    res.json(await viewCart(db, id));
+    const cart = await viewCart(db, id);
+    if (!cart.restaurant_id) {
+      res.json(cart);
+      return;
+    }
+    const restaurant = await db.restaurant.findUnique({ where: { id: cart.restaurant_id }, select: { name: true } });
+    res.json(restaurant ? { ...cart, restaurant_name: restaurant.name } : cart);
   });
   app.post('/api/cart/items', protectAuthenticatedWrite, jsonOnly, json, async (req, res) => {
     const { id } = await auth.authenticate(req);

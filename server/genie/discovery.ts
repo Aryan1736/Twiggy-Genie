@@ -16,7 +16,7 @@ export function discoveryReply(text: string, askedForFood: boolean) {
     .replace(/\s+please$/, '').replace(/\s+options?$/, '');
   // Keep recognized subjective/category requests and ambiguous/cart replies on their respective paths.
   if (!/^[\p{L}][\p{L}\p{N} ]{2,59}$/u.test(phrase) ||
-    /\b(?:yes|no|maybe|if|unless|else|order|cart|same|it|surprise|something|anything|other|another|different|spicy|cheap|quick|light|with|and|restaurants?|cuisine|food|desserts?|lunch|dinner|meal)\b/.test(phrase)) return;
+    /\b(?:yes|no|maybe|if|unless|else|order|cart|same|it|surprise|something|anything|other|another|different|spicy|cheap|quick|light|with|and|restaurants?|cuisine|food|desserts?|lunch|dinner|meal|bhuk|bhukh|bhook|bhookh|hungry|starving|pet|khali|hai|bhai|yaar|dost|khana|khane|veg|nonveg|non veg|jain|shakahari|mansahari)\b/i.test(phrase)) return;
   return phrase;
 }
 
@@ -34,6 +34,12 @@ export function matchesFoodCategory(category: FoodCategory, name: string) {
   return category === 'dessert' ? dessert.test(name) : !dessert.test(name) && !snack.test(name);
 }
 
+const DIET_ONLY_TERMS = /^(?:desserts?|sweets?|lunch|dinner|meals?|food|khana|khane|jain|veg|vegetarian|eggetarian|non[ -]?veg(?:etarian)?|nonveg|shakahari|mansahari|light(?: food)?|healthy(?: food)?|नॉन[ -]?वेज|वेज|जैन|शाकाहारी|मांसाहारी|खाना|खाने)$/iu;
+
 export function categoryTerm(category: FoodCategory | undefined, term: string | undefined) {
-  return category && term && /^(?:desserts?|sweets?|lunch|dinner|meals?|jain|veg|vegetarian|eggetarian|nonveg)$/.test(normalized(term)) ? undefined : term;
+  if (!term) return undefined;
+  const norm = normalized(term);
+  // Always block nonveg/light-food literals; scope Jain/veg/course stripping to category lookups.
+  if (/^(?:non[ -]?veg(?:etarian)?|nonveg|light(?: food)?|healthy(?: food)?|नॉन[ -]?वेज)$/iu.test(norm)) return undefined;
+  return category && DIET_ONLY_TERMS.test(norm) ? undefined : term;
 }
