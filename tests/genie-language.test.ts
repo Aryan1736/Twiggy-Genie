@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { categoryTerm } from '../server/genie/discovery.ts';
 import { mutationIntent, needsSpendingScope, shoppingFromText, simpleCourseRequest, unsupportedAllergy, wantsPreview } from '../server/genie/language.ts';
 import { shoppingPolicy } from '../server/genie/shopping.ts';
 import { redact } from '../server/genie/redaction.ts';
@@ -144,4 +145,14 @@ test('eggetarian requests narrow the saved diet and persist across follow-ups', 
       assert.equal(shoppingPolicy({ city: 'Bengaluru', diet, allergens: [] }, task).filters.diet, expected);
     }
   }
+});
+
+test('categoryTerm ignores standalone diet labels on course lookups while preserving dish names', () => {
+  for (const label of ['Jain', 'jain', 'veg', 'Vegetarian', 'eggetarian', 'nonveg', 'lunch', 'dessert']) {
+    assert.equal(categoryTerm('meal', label), undefined, label);
+    assert.equal(categoryTerm('dessert', label), undefined, label);
+  }
+  assert.equal(categoryTerm('meal', 'veg biryani'), 'veg biryani');
+  assert.equal(categoryTerm('meal', 'jain paneer'), 'jain paneer');
+  assert.equal(categoryTerm(undefined, 'Jain'), 'Jain');
 });

@@ -35,5 +35,5 @@ export function matchesFoodCategory(category: FoodCategory, name: string) {
 }
 
 export function categoryTerm(category: FoodCategory | undefined, term: string | undefined) {
-  return category && term && /^(?:desserts?|sweets?|lunch|dinner|meals?)$/.test(normalized(term)) ? undefined : term;
+  return category && term && /^(?:desserts?|sweets?|lunch|dinner|meals?|jain|veg|vegetarian|eggetarian|nonveg)$/.test(normalized(term)) ? undefined : term;
 }
