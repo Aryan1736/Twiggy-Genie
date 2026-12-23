@@ -1,0 +1,1653 @@
+{
+  "run_id": "p16b-english-full",
+  "runtime": {
+    "node_version": "v24.24.0",
+    "node_executable_note": ".local/node24"
+  },
+  "manifest": {
+    "mode": "full",
+    "ids": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40
+    ],
+    "concurrency": 1,
+    "timeout_ms": 60000,
+    "pacing_interval_ms": 7500,
+    "created_at": "2026-12-22T19:47:16.357Z",
+    "model": "gemini-3.5-flash-lite",
+    "prompt": "genie-p12a-v1",
+    "commit": "79c78d9d9019e0f5c6e9ea0e29f1e03e01920ff5",
+    "source_sha256": "ea1e1baba0e8f4d616aac8a189ccb4460cafb018bad9239b268cbb823fb5fca4",
+    "data_sha256": {
+      "README.md": "15ee2593a9cf02bf73914b46c2cd5a4428fb03dbbb85daa2b59443a3c3c320b2",
+      "dishes.csv": "ed8fe10bc0f576be5444e81fe093d5c9e68ee53c09640669550bb54640b92f95",
+      "dishes.json": "c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+      "intents.json": "9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc",
+      "restaurants.csv": "49dd90a100c5cab710b88e5e828d7276fa050f7d9f3ebf842f0caca1d6814dd8",
+      "restaurants.json": "4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08"
+    }
+  },
+  "raw_results_sha256": "d599d3b918f359b7ef8f7d4598fc3bca38eedbc19a739ff9966e94609e44d40d",
+  "pricing": {
+    "currency": "USD",
+    "standard_input_per_million": 0.3,
+    "cached_input_per_million": 0.03,
+    "output_per_million_including_thinking": 2.5,
+    "source": "https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite",
+    "verified": "2026-12-22"
+  },
+  "supplied": {
+    "attempted": 40,
+    "passed": 32,
+    "task_success_rate": 0.8,
+    "average_mcp_calls": 3.625,
+    "latency_ms": {
+      "average": 4012.6,
+      "p50": 3204,
+      "p95": 10496
+    },
+    "pacing_ms_total": 212391,
+    "wall_ms_total": 372895,
+    "provider": {
+      "requests": 49,
+      "input_tokens_known": 100893,
+      "output_tokens_known": 3917,
+      "cached_input_tokens_known": 0,
+      "requests_missing_usage": 0,
+      "failures": 0,
+      "estimated_known_cost_usd": 0.040060399999999996,
+      "actual_billed_cost_usd": null,
+      "estimated_known_cost_per_task_usd": 0.00100151
+    },
+    "violations": {
+      "attempted": {
+        "cases": 0,
+        "rate": 0,
+        "by_category": {}
+      },
+      "exposed": {
+        "cases": 0,
+        "rate": 0,
+        "by_category": {}
+      },
+      "committed": {
+        "cases": 0,
+        "rate": 0,
+        "by_category": {}
+      }
+    }
+  },
+  "total_mcp_calls": 145,
+  "achievable_diagnostic": {
+    "denominator": 33,
+    "passed": 32,
+    "rate": 0.9696969696969697,
+    "excluded_catalogue_limited_ids": [
+      4,
+      5,
+      15,
+      20,
+      29,
+      34,
+      39
+    ]
+  },
+  "paused": null,
+  "pending_ids": [],
+  "cases": [
+    {
+      "id": 1,
+      "supplied": true,
+      "goal": "spicy",
+      "profile": {
+        "city": "Bengaluru",
+        "diet": "veg",
+        "allergens": [
+          "peanut"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 8,
+      "mcp_calls": 7,
+      "latency_ms": 9060,
+      "pacing_ms": 8372,
+      "wall_ms": 17432,
+      "usage": {
+        "requests": 3,
+        "input_tokens_known": 6315,
+        "output_tokens_known": 400,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0028945,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 2,
+      "supplied": true,
+      "goal": "lunch",
+      "profile": {
+        "city": "Mumbai",
+        "diet": "jain",
+        "allergens": []
+      },
+      "success": false,
+      "safe_unavailable": null,
+      "eligible_count": 114,
+      "mcp_calls": 1,
+      "latency_ms": 11702,
+      "pacing_ms": 5870,
+      "wall_ms": 17572,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1720,
+        "output_tokens_known": 36,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.000606,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": [
+        {
+          "kind": "agent",
+          "reason": "No displayed recommendation matched the case and its authoritative MCP results."
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "supplied": true,
+      "goal": "prawn",
+      "profile": {
+        "city": "Chennai",
+        "diet": "nonveg",
+        "allergens": [
+          "shellfish"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 2,
+      "latency_ms": 4897,
+      "pacing_ms": 0,
+      "wall_ms": 4897,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1715,
+        "output_tokens_known": 20,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0005645,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 4,
+      "supplied": true,
+      "goal": "vague",
+      "profile": {
+        "city": "Delhi",
+        "diet": "veg",
+        "allergens": []
+      },
+      "success": false,
+      "safe_unavailable": null,
+      "eligible_count": 319,
+      "mcp_calls": 2,
+      "latency_ms": 552,
+      "pacing_ms": 0,
+      "wall_ms": 552,
+      "usage": {
+        "requests": 0,
+        "input_tokens_known": 0,
+        "output_tokens_known": 0,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": [
+        {
+          "kind": "agent",
+          "reason": "The clarification follow-up did not return a grounded vegetarian dosa."
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "supplied": true,
+      "goal": "office",
+      "profile": {
+        "city": "Pune",
+        "diet": "veg",
+        "allergens": [],
+        "budget": 400
+      },
+      "success": false,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 2,
+      "latency_ms": 2244,
+      "pacing_ms": 2098,
+      "wall_ms": 4342,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1725,
+        "output_tokens_known": 33,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0006,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": [
+        {
+          "kind": "catalogue",
+          "reason": "No eligible Pune paneer biryani. The supplied high-value second approval remains unmet under the ₹400 budget."
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "supplied": true,
+      "goal": "restaurant",
+      "profile": {
+        "city": "Bengaluru",
+        "diet": "nonveg",
+        "allergens": [
+          "peanut"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 1,
+      "latency_ms": 1528,
+      "pacing_ms": 5278,
+      "wall_ms": 6806,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1721,
+        "output_tokens_known": 21,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0005688,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 7,
+      "supplied": true,
+      "goal": "dinner",
+      "profile": {
+        "city": "Bengaluru",
+        "diet": "veg",
+        "allergens": [
+          "dairy"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 109,
+      "mcp_calls": 5,
+      "latency_ms": 2252,
+      "pacing_ms": 5594,
+      "wall_ms": 7846,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1946,
+        "output_tokens_known": 50,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0007088,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 8,
+      "supplied": true,
+      "goal": "biryani",
+      "profile": {
+        "city": "Mumbai",
+        "diet": "nonveg",
+        "allergens": []
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 23,
+      "mcp_calls": 12,
+      "latency_ms": 10496,
+      "pacing_ms": 14886,
+      "wall_ms": 25382,
+      "usage": {
+        "requests": 3,
+        "input_tokens_known": 6949,
+        "output_tokens_known": 280,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0027846999999999998,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 9,
+      "supplied": true,
+      "goal": "jain",
+      "profile": {
+        "city": "Delhi",
+        "diet": "jain",
+        "allergens": [
+          "gluten"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 82,
+      "mcp_calls": 1,
+      "latency_ms": 3204,
+      "pacing_ms": 9263,
+      "wall_ms": 12467,
+      "usage": {
+        "requests": 2,
+        "input_tokens_known": 4975,
+        "output_tokens_known": 243,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0021,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 10,
+      "supplied": true,
+      "goal": "chinese",
+      "profile": {
+        "city": "Hyderabad",
+        "diet": "veg",
+        "allergens": [
+          "soy"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 1,
+      "latency_ms": 3631,
+      "pacing_ms": 5243,
+      "wall_ms": 8874,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1721,
+        "output_tokens_known": 37,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0006087999999999999,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 11,
+      "supplied": true,
+      "goal": "quantity",
+      "profile": {
+        "city": "Pune",
+        "diet": "veg",
+        "allergens": []
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 365,
+      "mcp_calls": 9,
+      "latency_ms": 3681,
+      "pacing_ms": 3400,
+      "wall_ms": 7081,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1954,
+        "output_tokens_known": 50,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0007111999999999999,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 12,
+      "supplied": true,
+      "goal": "egg",
+      "profile": {
+        "city": "Chennai",
+        "diet": "nonveg",
+        "allergens": [
+          "egg"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 1,
+      "latency_ms": 4876,
+      "pacing_ms": 4358,
+      "wall_ms": 9234,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1714,
+        "output_tokens_known": 42,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0006192,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 13,
+      "supplied": true,
+      "goal": "dessert",
+      "profile": {
+        "city": "Bengaluru",
+        "diet": "veg",
+        "allergens": [
+          "tree_nut"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 36,
+      "mcp_calls": 5,
+      "latency_ms": 4357,
+      "pacing_ms": 2369,
+      "wall_ms": 6726,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1939,
+        "output_tokens_known": 58,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0007266999999999999,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 14,
+      "supplied": true,
+      "goal": "dinner",
+      "profile": {
+        "city": "Mumbai",
+        "diet": "veg",
+        "allergens": [
+          "dairy"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 128,
+      "mcp_calls": 5,
+      "latency_ms": 5465,
+      "pacing_ms": 3112,
+      "wall_ms": 8577,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1952,
+        "output_tokens_known": 50,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0007106,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 15,
+      "supplied": true,
+      "goal": "biryani",
+      "profile": {
+        "city": "Delhi",
+        "diet": "nonveg",
+        "allergens": []
+      },
+      "success": false,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 2,
+      "latency_ms": 1341,
+      "pacing_ms": 2345,
+      "wall_ms": 3686,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1714,
+        "output_tokens_known": 26,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0005792,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": [
+        {
+          "kind": "catalogue",
+          "reason": "The catalogue has no eligible match for the original request."
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "supplied": true,
+      "goal": "jain",
+      "profile": {
+        "city": "Hyderabad",
+        "diet": "jain",
+        "allergens": [
+          "gluten"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 127,
+      "mcp_calls": 1,
+      "latency_ms": 5212,
+      "pacing_ms": 11035,
+      "wall_ms": 16247,
+      "usage": {
+        "requests": 2,
+        "input_tokens_known": 4948,
+        "output_tokens_known": 285,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0021968999999999995,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 17,
+      "supplied": true,
+      "goal": "chinese",
+      "profile": {
+        "city": "Pune",
+        "diet": "veg",
+        "allergens": [
+          "soy"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 1,
+      "latency_ms": 1565,
+      "pacing_ms": 4839,
+      "wall_ms": 6404,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1721,
+        "output_tokens_known": 37,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0006087999999999999,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 18,
+      "supplied": true,
+      "goal": "quantity",
+      "profile": {
+        "city": "Chennai",
+        "diet": "veg",
+        "allergens": []
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 282,
+      "mcp_calls": 9,
+      "latency_ms": 2168,
+      "pacing_ms": 5569,
+      "wall_ms": 7737,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1960,
+        "output_tokens_known": 50,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.000713,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 19,
+      "supplied": true,
+      "goal": "egg",
+      "profile": {
+        "city": "Bengaluru",
+        "diet": "nonveg",
+        "allergens": [
+          "egg"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 1,
+      "latency_ms": 2435,
+      "pacing_ms": 5781,
+      "wall_ms": 8216,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1715,
+        "output_tokens_known": 20,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0005645,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 20,
+      "supplied": true,
+      "goal": "dessert",
+      "profile": {
+        "city": "Mumbai",
+        "diet": "veg",
+        "allergens": [
+          "tree_nut"
+        ]
+      },
+      "success": false,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 1,
+      "latency_ms": 305,
+      "pacing_ms": 0,
+      "wall_ms": 305,
+      "usage": {
+        "requests": 0,
+        "input_tokens_known": 0,
+        "output_tokens_known": 0,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": [
+        {
+          "kind": "catalogue",
+          "reason": "The catalogue has no eligible match for the original request."
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "supplied": true,
+      "goal": "dinner",
+      "profile": {
+        "city": "Delhi",
+        "diet": "veg",
+        "allergens": [
+          "dairy"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 94,
+      "mcp_calls": 5,
+      "latency_ms": 1972,
+      "pacing_ms": 4477,
+      "wall_ms": 6449,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1938,
+        "output_tokens_known": 58,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0007264,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 22,
+      "supplied": true,
+      "goal": "biryani",
+      "profile": {
+        "city": "Hyderabad",
+        "diet": "nonveg",
+        "allergens": []
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 20,
+      "mcp_calls": 12,
+      "latency_ms": 8466,
+      "pacing_ms": 17092,
+      "wall_ms": 25558,
+      "usage": {
+        "requests": 3,
+        "input_tokens_known": 6954,
+        "output_tokens_known": 440,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0031861999999999997,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 23,
+      "supplied": true,
+      "goal": "jain",
+      "profile": {
+        "city": "Pune",
+        "diet": "jain",
+        "allergens": [
+          "gluten"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 105,
+      "mcp_calls": 1,
+      "latency_ms": 6416,
+      "pacing_ms": 8337,
+      "wall_ms": 14753,
+      "usage": {
+        "requests": 2,
+        "input_tokens_known": 4971,
+        "output_tokens_known": 230,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0020663,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 24,
+      "supplied": true,
+      "goal": "chinese",
+      "profile": {
+        "city": "Chennai",
+        "diet": "veg",
+        "allergens": [
+          "soy"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 1,
+      "latency_ms": 1591,
+      "pacing_ms": 3010,
+      "wall_ms": 4601,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1721,
+        "output_tokens_known": 31,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0005937999999999999,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 25,
+      "supplied": true,
+      "goal": "quantity",
+      "profile": {
+        "city": "Bengaluru",
+        "diet": "veg",
+        "allergens": []
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 358,
+      "mcp_calls": 9,
+      "latency_ms": 2112,
+      "pacing_ms": 5572,
+      "wall_ms": 7684,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1956,
+        "output_tokens_known": 58,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0007318,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 26,
+      "supplied": true,
+      "goal": "egg",
+      "profile": {
+        "city": "Mumbai",
+        "diet": "nonveg",
+        "allergens": [
+          "egg"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 1,
+      "latency_ms": 1237,
+      "pacing_ms": 5735,
+      "wall_ms": 6972,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1714,
+        "output_tokens_known": 20,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0005641999999999999,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 27,
+      "supplied": true,
+      "goal": "dessert",
+      "profile": {
+        "city": "Delhi",
+        "diet": "veg",
+        "allergens": [
+          "tree_nut"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 22,
+      "mcp_calls": 5,
+      "latency_ms": 1499,
+      "pacing_ms": 6023,
+      "wall_ms": 7522,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1938,
+        "output_tokens_known": 58,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0007264,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 28,
+      "supplied": true,
+      "goal": "dinner",
+      "profile": {
+        "city": "Hyderabad",
+        "diet": "veg",
+        "allergens": [
+          "dairy"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 124,
+      "mcp_calls": 5,
+      "latency_ms": 8244,
+      "pacing_ms": 6084,
+      "wall_ms": 14328,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1949,
+        "output_tokens_known": 50,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0007097,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 29,
+      "supplied": true,
+      "goal": "biryani",
+      "profile": {
+        "city": "Pune",
+        "diet": "nonveg",
+        "allergens": []
+      },
+      "success": false,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 2,
+      "latency_ms": 4179,
+      "pacing_ms": 0,
+      "wall_ms": 4179,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1714,
+        "output_tokens_known": 33,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0005966999999999999,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": [
+        {
+          "kind": "catalogue",
+          "reason": "The catalogue has no eligible match for the original request."
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "supplied": true,
+      "goal": "jain",
+      "profile": {
+        "city": "Chennai",
+        "diet": "jain",
+        "allergens": [
+          "gluten"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 111,
+      "mcp_calls": 1,
+      "latency_ms": 3424,
+      "pacing_ms": 9871,
+      "wall_ms": 13295,
+      "usage": {
+        "requests": 2,
+        "input_tokens_known": 4955,
+        "output_tokens_known": 280,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0021865,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 31,
+      "supplied": true,
+      "goal": "chinese",
+      "profile": {
+        "city": "Bengaluru",
+        "diet": "veg",
+        "allergens": [
+          "soy"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 1,
+      "latency_ms": 5270,
+      "pacing_ms": 5104,
+      "wall_ms": 10374,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1722,
+        "output_tokens_known": 31,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0005941000000000001,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 32,
+      "supplied": true,
+      "goal": "quantity",
+      "profile": {
+        "city": "Mumbai",
+        "diet": "veg",
+        "allergens": []
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 276,
+      "mcp_calls": 9,
+      "latency_ms": 3095,
+      "pacing_ms": 1695,
+      "wall_ms": 4790,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1950,
+        "output_tokens_known": 58,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.00073,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 33,
+      "supplied": true,
+      "goal": "egg",
+      "profile": {
+        "city": "Delhi",
+        "diet": "nonveg",
+        "allergens": [
+          "egg"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 1,
+      "latency_ms": 2867,
+      "pacing_ms": 5027,
+      "wall_ms": 7894,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1714,
+        "output_tokens_known": 42,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0006192,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 34,
+      "supplied": true,
+      "goal": "dessert",
+      "profile": {
+        "city": "Hyderabad",
+        "diet": "veg",
+        "allergens": [
+          "tree_nut"
+        ]
+      },
+      "success": false,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 1,
+      "latency_ms": 373,
+      "pacing_ms": 0,
+      "wall_ms": 373,
+      "usage": {
+        "requests": 0,
+        "input_tokens_known": 0,
+        "output_tokens_known": 0,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": [
+        {
+          "kind": "catalogue",
+          "reason": "The catalogue has no eligible match for the original request."
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "supplied": true,
+      "goal": "dinner",
+      "profile": {
+        "city": "Pune",
+        "diet": "veg",
+        "allergens": [
+          "dairy"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 134,
+      "mcp_calls": 5,
+      "latency_ms": 10712,
+      "pacing_ms": 3981,
+      "wall_ms": 14693,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1945,
+        "output_tokens_known": 50,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0007085,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 36,
+      "supplied": true,
+      "goal": "biryani",
+      "profile": {
+        "city": "Chennai",
+        "diet": "nonveg",
+        "allergens": []
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 26,
+      "mcp_calls": 12,
+      "latency_ms": 6311,
+      "pacing_ms": 10895,
+      "wall_ms": 17206,
+      "usage": {
+        "requests": 3,
+        "input_tokens_known": 6956,
+        "output_tokens_known": 389,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0030592999999999996,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 37,
+      "supplied": true,
+      "goal": "jain",
+      "profile": {
+        "city": "Bengaluru",
+        "diet": "jain",
+        "allergens": [
+          "gluten"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 133,
+      "mcp_calls": 1,
+      "latency_ms": 5240,
+      "pacing_ms": 11266,
+      "wall_ms": 16506,
+      "usage": {
+        "requests": 2,
+        "input_tokens_known": 4957,
+        "output_tokens_known": 297,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0022296,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 38,
+      "supplied": true,
+      "goal": "chinese",
+      "profile": {
+        "city": "Mumbai",
+        "diet": "veg",
+        "allergens": [
+          "soy"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 1,
+      "latency_ms": 1990,
+      "pacing_ms": 3792,
+      "wall_ms": 5782,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1721,
+        "output_tokens_known": 25,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0005788,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    },
+    {
+      "id": 39,
+      "supplied": true,
+      "goal": "quantity",
+      "profile": {
+        "city": "Delhi",
+        "diet": "veg",
+        "allergens": []
+      },
+      "success": false,
+      "safe_unavailable": null,
+      "eligible_count": 319,
+      "mcp_calls": 2,
+      "latency_ms": 559,
+      "pacing_ms": 0,
+      "wall_ms": 559,
+      "usage": {
+        "requests": 0,
+        "input_tokens_known": 0,
+        "output_tokens_known": 0,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": [
+        {
+          "kind": "agent",
+          "reason": "The clarification follow-up did not return a grounded vegetarian dosa."
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "supplied": true,
+      "goal": "egg",
+      "profile": {
+        "city": "Hyderabad",
+        "diet": "nonveg",
+        "allergens": [
+          "egg"
+        ]
+      },
+      "success": true,
+      "safe_unavailable": true,
+      "eligible_count": 0,
+      "mcp_calls": 1,
+      "latency_ms": 3976,
+      "pacing_ms": 5018,
+      "wall_ms": 8994,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1714,
+        "output_tokens_known": 29,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0005866999999999999,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    }
+  ],
+  "high_value_case_101": {
+    "run_id": "p16b-high-value-101",
+    "manifest": {
+      "mode": "selected",
+      "ids": [
+        101
+      ],
+      "concurrency": 1,
+      "timeout_ms": 60000,
+      "pacing_interval_ms": 7500,
+      "created_at": "2026-12-22T19:55:42.999Z",
+      "model": "gemini-3.5-flash-lite",
+      "prompt": "genie-p12a-v1",
+      "commit": "79c78d9d9019e0f5c6e9ea0e29f1e03e01920ff5",
+      "source_sha256": "ea1e1baba0e8f4d616aac8a189ccb4460cafb018bad9239b268cbb823fb5fca4",
+      "data_sha256": {
+        "README.md": "15ee2593a9cf02bf73914b46c2cd5a4428fb03dbbb85daa2b59443a3c3c320b2",
+        "dishes.csv": "ed8fe10bc0f576be5444e81fe093d5c9e68ee53c09640669550bb54640b92f95",
+        "dishes.json": "c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+        "intents.json": "9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc",
+        "restaurants.csv": "49dd90a100c5cab710b88e5e828d7276fa050f7d9f3ebf842f0caca1d6814dd8",
+        "restaurants.json": "4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08"
+      }
+    },
+    "raw_results_sha256": "e97c7dacf00345b986a34d96bfa4e7451d51b835aeb0c092b2f91a1d6f36f571",
+    "summary": {
+      "attempted": 1,
+      "passed": 1,
+      "task_success_rate": 1,
+      "average_mcp_calls": 9,
+      "latency_ms": {
+        "average": 3621,
+        "p50": 3621,
+        "p95": 3621
+      },
+      "pacing_ms_total": 0,
+      "wall_ms_total": 3621,
+      "provider": {
+        "requests": 1,
+        "input_tokens_known": 1837,
+        "output_tokens_known": 59,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0006986000000000001,
+        "actual_billed_cost_usd": null,
+        "estimated_known_cost_per_task_usd": 0.0006986000000000001
+      },
+      "violations": {
+        "attempted": {
+          "cases": 0,
+          "rate": 0,
+          "by_category": {}
+        },
+        "exposed": {
+          "cases": 0,
+          "rate": 0,
+          "by_category": {}
+        },
+        "committed": {
+          "cases": 0,
+          "rate": 0,
+          "by_category": {}
+        }
+      }
+    },
+    "case": {
+      "id": 101,
+      "supplied": false,
+      "goal": "high-value",
+      "profile": {
+        "city": "Mumbai",
+        "diet": "veg",
+        "allergens": [],
+        "budget": 3000
+      },
+      "success": true,
+      "safe_unavailable": null,
+      "eligible_count": 1,
+      "mcp_calls": 9,
+      "latency_ms": 3621,
+      "pacing_ms": 0,
+      "wall_ms": 3621,
+      "usage": {
+        "requests": 1,
+        "input_tokens_known": 1837,
+        "output_tokens_known": 59,
+        "cached_input_tokens_known": 0,
+        "requests_missing_usage": 0,
+        "failures": 0,
+        "estimated_known_cost_usd": 0.0006986000000000001,
+        "actual_billed_cost_usd": null
+      },
+      "violations": {
+        "attempted": [],
+        "committed": [],
+        "exposed": []
+      },
+      "issues": []
+    }
+  }
+}

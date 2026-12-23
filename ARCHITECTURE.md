@@ -1,6 +1,8 @@
 # Twiggy Genie architecture
 
-The P1 foundation, P2 commerce API and P3 MCP adapter use the following architecture.
+The P1 foundation, P2 commerce API, P3 MCP adapter, and P16-A single-origin production serving use the following architecture.
+
+In production (`NODE_ENV=production`), the same Express 5 service resolves `web/dist` relative to `import.meta.dirname` and serves compiled Vite assets (`public, max-age=31536000, immutable` for hashed `.js`/`.mjs`/`.css` bundles, `public, max-age=3600` for non-hashed public assets, `no-cache` for `index.html`) plus a safe Express 5 SPA fallback restricted to `GET`/`HEAD` on `/`, `/groups/join`, and `/groups/join/` when `Accept` allows HTML. `/api/*`, `/mcp`, `/health`, `/assets/*`, missing asset files, and unsupported methods never fall back to `index.html`. See [Deployment guide](docs/DEPLOYMENT.md).
 
 ```mermaid
 flowchart LR

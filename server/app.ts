@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { hostHeaderValidation } from '@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js';
 import { Prisma, type PrismaClient } from './generated/prisma/client.ts';
 import { databaseSchema } from './db.ts';
@@ -39,9 +41,53 @@ function limitRequests(limit: number) {
   });
 }
 
+const hashedAssetPattern = /^.+-[A-Za-z0-9_-]{8}\.(?:js|mjs|css)$/i;
+const spaRoutes = new Set(['/', '/groups/join', '/groups/join/']);
+const spaExcludedPrefixes = ['/api', '/mcp', '/health', '/assets'];
+
+export function resolveWebDistDir(): string | null {
+  const candidates = [
+    path.resolve(import.meta.dirname, '../web/dist'),
+    path.resolve(import.meta.dirname, '../../web/dist')
+  ];
+  return candidates.find(dir => existsSync(path.join(dir, 'index.html'))) ?? null;
+}
+
+function mountProductionFrontend(app: express.Express, webDistDir: string) {
+  const rootDir = path.resolve(webDistDir);
+  const assetsDir = path.join(rootDir, 'assets');
+  const indexHtml = path.join(rootDir, 'index.html');
+  app.use(express.static(rootDir, {
+    index: false,
+    fallthrough: true,
+    dotfiles: 'ignore',
+    setHeaders(res, filePath) {
+      const resolved = path.resolve(filePath);
+      if (resolved === indexHtml) {
+        res.setHeader('Cache-Control', 'no-cache');
+      } else if (path.dirname(resolved) === assetsDir && hashedAssetPattern.test(path.basename(resolved))) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+      }
+    }
+  }));
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    if (spaExcludedPrefixes.some(prefix => req.path === prefix || req.path.startsWith(prefix + '/'))) return next();
+    if (!spaRoutes.has(req.path)) return next();
+    if (!req.accepts('html')) return next();
+    res.set('Cache-Control', 'no-cache');
+    res.sendFile(indexHtml, error => {
+      if (error) next(error);
+    });
+  });
+}
+
 export function createApp(db: PrismaClient, config: Config, log = console.info, clock: Clock = systemClock,
   genieOptions: Parameters<typeof createGenie>[2] = {}, orderEventsOptions: OrderEventsOptions = {},
-  groupLimits: GroupLimits = defaultGroupLimits, groupEventsOptions: GroupEventsOptions = {}) {
+  groupLimits: GroupLimits = defaultGroupLimits, groupEventsOptions: GroupEventsOptions = {},
+  frontendOptions?: { webDistDir?: string | null }) {
   const app = express();
   const auth = createAuth(db, config);
   const orderEvents = createOrderEvents(db, auth, clock, orderEventsOptions);
@@ -294,6 +340,10 @@ export function createApp(db: PrismaClient, config: Config, log = console.info, 
   app.get('/api/groups/:id/events', async (req, res) => {
     await groupEvents.handler(req, res, config.APP_ORIGIN);
   });
+  const webDistDir = frontendOptions?.webDistDir !== undefined
+    ? frontendOptions.webDistDir
+    : (config.NODE_ENV === 'production' ? resolveWebDistDir() : null);
+  if (webDistDir) mountProductionFrontend(app, webDistDir);
   app.use(() => { throw new ApiError(404, 'NOT_FOUND', 'Route not found.'); });
   app.use(errorHandler);
   return app;
