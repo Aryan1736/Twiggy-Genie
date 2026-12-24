@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createApp, resolveWebDistDir } from '../server/app.ts';
 import { readConfig } from '../server/config.ts';
+import { createDb } from '../server/db.ts';
 import type { PrismaClient } from '../server/generated/prisma/client.ts';
 
 function createFixtureDist() {
@@ -129,5 +130,86 @@ test('resolveWebDistDir finds built web/dist independent of process.cwd()', () =
     assert.equal(path.basename(resolved), 'dist');
   } finally {
     process.chdir(prevCwd);
+  }
+});
+
+test('/live returns 200 without touching PostgreSQL and 503 while draining; /health keeps DB readiness contract', async () => {
+  // 1. Strict Proxy verifies /live never even reads a property on the db client.
+  let proxyAccesses = 0;
+  const throwingDb = new Proxy({} as PrismaClient, {
+    get() {
+      proxyAccesses++;
+      throw new Error('Database must not be accessed by /live.');
+    }
+  });
+  const liveApp = createApp(throwingDb, baseConfig, () => undefined, undefined, {}, {}, undefined, {}, { webDistDir: null });
+  const liveServer = liveApp.listen(0, '127.0.0.1');
+  await once(liveServer, 'listening');
+  const livePort = (liveServer.address() as AddressInfo).port;
+  try {
+    const res = await fetch(`http://127.0.0.1:${livePort}/live`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await res.json(), { status: 'ok' });
+    assert.equal(proxyAccesses, 0, '/live must not access the database client');
+
+    await liveApp.locals.drain();
+    const drainedRes = await fetch(`http://127.0.0.1:${livePort}/live`);
+    assert.equal(drainedRes.status, 503);
+    assert.equal((await drainedRes.json()).error?.code, 'SERVICE_UNAVAILABLE');
+    assert.equal(proxyAccesses, 0, '/live must not access the database client while draining');
+  } finally {
+    await new Promise<void>(resolve => liveServer.close(() => resolve()));
+  }
+
+  // 2. Real createDb() instance (lazy pool, no connection opened) with stubbed $queryRaw
+  // proves /live triggers 0 queries while /health retains its exact DB readiness contract.
+  let mode: 'ready' | 'not_ready' | 'throw' = 'ready';
+  let healthQueries = 0;
+  const stubDb = createDb('postgresql://unused:unused@127.0.0.1:1/unused');
+  Object.defineProperty(stubDb, '$queryRaw', {
+    value: async () => {
+      healthQueries++;
+      if (mode === 'throw') throw new Error('Simulated database outage');
+      return [{ ready: mode === 'ready' }];
+    }
+  });
+  const healthApp = createApp(stubDb, baseConfig, () => undefined, undefined, {}, {}, undefined, {}, { webDistDir: null });
+  const healthServer = healthApp.listen(0, '127.0.0.1');
+  await once(healthServer, 'listening');
+  const healthPort = (healthServer.address() as AddressInfo).port;
+  try {
+    const liveRes = await fetch(`http://127.0.0.1:${healthPort}/live`);
+    assert.equal(liveRes.status, 200);
+    assert.equal(healthQueries, 0, '/live must issue zero database queries');
+
+    const okRes = await fetch(`http://127.0.0.1:${healthPort}/health`);
+    assert.equal(okRes.status, 200);
+    assert.deepEqual(await okRes.json(), { status: 'ok' });
+    assert.equal(healthQueries, 1);
+
+    mode = 'not_ready';
+    const notReadyRes = await fetch(`http://127.0.0.1:${healthPort}/health`);
+    assert.equal(notReadyRes.status, 503);
+    assert.equal((await notReadyRes.json()).error?.code, 'SERVICE_UNAVAILABLE');
+    assert.equal(healthQueries, 2);
+
+    mode = 'throw';
+    const failRes = await fetch(`http://127.0.0.1:${healthPort}/health`);
+    assert.equal(failRes.status, 503);
+    assert.equal((await failRes.json()).error?.code, 'SERVICE_UNAVAILABLE');
+    assert.equal(healthQueries, 3);
+
+    mode = 'ready';
+    await healthApp.locals.drain();
+    const drainedHealth = await fetch(`http://127.0.0.1:${healthPort}/health`);
+    assert.equal(drainedHealth.status, 503);
+    assert.equal(healthQueries, 3, 'draining /health must not query DB');
+    const drainedLive = await fetch(`http://127.0.0.1:${healthPort}/live`);
+    assert.equal(drainedLive.status, 503);
+    assert.equal(healthQueries, 3, 'draining /live must not query DB');
+  } finally {
+    await new Promise<void>(resolve => healthServer.close(() => resolve()));
+    await stubDb.$disconnect().catch(() => undefined);
   }
 });

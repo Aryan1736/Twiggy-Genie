@@ -5,6 +5,9 @@
 .env
 .env.*
 !.env.example
+**/.env
+**/.env.*
+!**/.env.example
 data
 node_modules
 web/node_modules
@@ -16,8 +19,11 @@ evals
 docs
 coverage
 *.log
+**/*.log
 *.tsbuildinfo
 *.pem
+**/*.pem
+**/*.key
 README.md
 ARCHITECTURE.md
 DESIGN.md
