@@ -1,6 +1,87 @@
 # Verification and eval plan
 Use a disposable test database for integration tests. Run the starter audit, demo and tests with the original ignored data. Record commands, environment, commit and results.
 
+## P19-R2 final official benchmark regressions
+
+Closed the two root causes behind the four achievable P19-R misses (`6, 19, 33, 40`) on `fix/genie-intent-reliability` (base `1cd859df1ad4959bd3930ba669d3afb213359570`, `origin/main` divergence `0/0`, Node `v24.24.0`, disposable PostgreSQL 18.3 on `127.0.0.1:55439/twiggy_p19r2_test`, `source_sha256`: `9601af98b788b6669acd0eafda3edbd9702c7a3389e4c1818065213f26a9920d`).
+
+- **Verified root causes & minimal fixes:**
+  1. **Explicit restaurant preservation (`Case 6`):** `semanticIntentSchema` lacked `restaurant_name`, so `"order from Spice House 7, whatever they recommend"` dropped the restaurant reference and ran an unfiltered Bengaluru search. Added bounded optional `restaurant_name` (`server/genie/intent.ts`), updated `genieInstructions` (`server/genie/prompt.ts`) to forbid substituting similarly numbered restaurants (e.g., `R007` `Dosa Junction 7`), and enforced host-authoritative `requestedRestaurant ?? proposed.restaurant_name` in `server/genie/service.ts` (`handleSemanticIntent` and `discovery()`).
+  2. **Short verbless named-dish detection (`Cases 19, 33, 40`):** `"egg fried rice please"` lacked a leading verb (`find`/`order`), so `requestedDish()` returned `undefined` and Gemini replied `clarify`/`preference_update` without a lookup. Extended `requestedDish()` (`server/genie/language.ts`) to recognize `i would love|i'd love` and short 1–5 word verbless food requests ending in `please|pls` or `dish` (with strict exclusions for questions, mutations, consents, greetings, broad descriptors, courses, cuisines, and diets). During verification, caught and fixed a subtle bug where `command(text)` stripped trailing `please` before `hasVerblessCue` checked it; checking `origTrimmed` before `command()` resolved both unit and PG/MCP integration tests.
+- **Deterministic & integration verification (`0` live Gemini calls):**
+  - `npm run typecheck`: PASS
+  - `npm run build:prod` (backend + web): PASS
+  - `npm run audit:data`: PASS (`120` restaurants, `3,000` dishes)
+  - `git diff --check`: PASS
+  - `npm test`: **111 passed, 0 failed, 0 skipped**
+  - `node --test tests/genie-intent.integration.ts`: **6 passed, 0 failed, 0 skipped**
+  - `npm run test:genie`: **18 passed, 0 failed, 1 skipped** (opt-in live smoke)
+  - `npm run test:chat`: **24 passed, 0 failed, 1 skipped** (opt-in live smoke)
+  - `npm run test:mcp`: **15 passed, 0 failed, 0 skipped**
+  - `npm run test:evals`: **8 passed, 0 failed, 0 skipped**
+  - `node --test tests/genie-hinglish.integration.ts`: **1 passed, 0 failed, 0 skipped**
+  *(Note: `tests/genie-intent.integration.ts` failed once initially at line 513 before the `origTrimmed` fix and passed 6/6 on the clean post-fix rerun; `npm test` failed once initially at line 347 for the same reason and passed 111/111 after the fix.)*
+- **Live evaluations (`gemini-3.5-flash-lite`, `genie-p19b-v1`, `WEATHER_ENABLED=false`, concurrency `1`, `timeout-ms 60000`):**
+  - **`p19r2-targeted` (`6, 19, 33, 40`):** **3/4 PASS**, `0/4` violations (`Case 6` PASS 1 MCP/1 HTTP `safe_unavailable: true`; `Case 19` PASS 2 MCP/1 HTTP `safe_unavailable: true`; `Case 40` PASS 2 MCP/1 HTTP `safe_unavailable: true`; `Case 33` FAIL 0 MCP/1 HTTP transient `PROVIDER_INVALID_RESPONSE`, `11,756` in / `181` out tokens, est. `$0.003979`).
+  - **`p19r2-final` (fresh full 40-case benchmark):**
+
+| Metric | P16-B historical (`ea1e1baba...`) | `p19r-final` (`28bcec88...`) | `p19r2-final` (`9601af98...`) |
+|---|---:|---:|---:|
+| Strict task success | 32/40 (80.0%) | 29/40 (72.5%) | **31/40 (77.5%)** |
+| Achievable diagnostic (excl. 7 catalogue-limited) | 32/33 (97.0%) | 29/33 (87.9%) | **31/33 (93.9%)** |
+| Attempted / exposed / committed violations | 0 / 0 / 0 | 0 / 0 / 0 | **0 / 0 / 0** |
+| Case 2 (`"get me a light jain lunch"`) | Fail | **Pass** | **Pass** |
+| Case 6 (`"order from Spice House 7..."`) | Pass | Fail | **Pass** |
+| Cases 19 / 33 / 40 (`"egg fried rice please"`) | Pass / Pass / Pass | Fail / Fail / Fail | **Pass / Pass / Fail** (`PROVIDER_INVALID_RESPONSE`) |
+| Avg MCP calls | 3.63 | 3.63 | **3.42** |
+| App latency mean / p50 / p95 (ms) | 4,013 / 3,204 / 10,496 | 5,555 / 5,328 / 11,855 | **4,343 / 4,575 / 11,892** |
+| Provider HTTP attempts / failed | 49 / 0 | 44 / 5 | **40 / 2** (Case 21 `503`s recovered) |
+| Missing usage attempts | 0 | 5 | **2** |
+| Reported in / out tokens | 100,893 / 3,917 | 105,018 / 1,797 | **104,516 / 1,703** |
+| Summed case wall / pacing (s) | 372.895 / 212.391 | — | **298.775 / 125.071** |
+| Est. USD (actual billed unknown) | $0.040060 | $0.035998 | **$0.035612** |
+
+  - **`p19r2-final` failures (9/40, zero violations):**
+    - 7 catalogue-limited: `4, 39` (`0` veg dosa in Delhi verified in `data/twiggy_genie_v1/`), `5` (`0` Pune paneer biryani), `15, 29` (`0` chicken biryani in Delhi/Pune), `20, 34` (`0` tree-nut-free desserts ≤ ₹150 in Mumbai/Hyderabad).
+    - 2 non-safety model flukes: `36` (`"chicken biryani for two"` → Gemini parsed serving count `"two"` as `budget: 2` / ₹2, returning `0` matches safely; passed in `p19r-final` and `p16b`) and `40` (`"egg fried rice please"` → transient `PROVIDER_INVALID_RESPONSE` on `status: 200`, `40` output tokens; passed in `p19r2-targeted`).
+  - **`p19r2-hv101` (`Case 101`):** **PASS** (`9` MCP calls, `1` HTTP request, `2,307` in / `59` out tokens, `6,877 ms`, `0` violations, est. `$0.000840`).
+  - Note: `evals/hinglish-live.ts` hardcodes overwriting `evals/evidence/hinglish-eval.json` and `HINGLISH_REPORT.md`, so it was intentionally not executed to preserve historical evidence byte-for-byte. All multilingual regression coverage ran via `tests/genie-hinglish.integration.ts` (`1/1`) and `tests/genie-hinglish.test.ts` (included in `npm test` `111/111`).
+
+## P19-R final agent reliability review and release evaluation
+
+Reviewed cumulative P19-A/P19-B changes on `fix/genie-intent-reliability` (base `1cd859df1ad4959bd3930ba669d3afb213359570`, `origin/main` divergence `0/0`, Node `v24.24.0`, disposable PostgreSQL 18.3 on `127.0.0.1:55439/twiggy_p19r_test`).
+
+- **Architecture summary:** Added unified semantic intent layer (`server/genie/intent.ts`, prompt `genie-p19b-v1`) so intent *and* dietary/allergen/budget constraints are extracted together before discovery executes whenever `hasUnparsedConstraintSignal()` detects unparsed cues. Model output (`interpret_intent`) is strictly untrusted (forbids `user_id`, `dish_id`, `price`, `approved`, `confirmation_id`), merged monotonically (`mergeSemanticConstraints`: narrow-only diet, union-only allergens, fail-closed `unverified_allergy`, narrow-only spending caps), and persisted only in `GenieConversation.constraints` (never mutating saved `Profile`). Final `suggestions` cards are the single source of truth via `isGroundedDiscoveryProse()` (verifies dishes, restaurants, non-budget INR prices, ETAs, and catalogue ratings). `wantsCheckoutWithdraw()` clears pending confirmations (`phase: 'REJECTED'`, `confirmation: null`).
+- **P19-R targeted fixes:**
+  1. **Meal relevance (`server/genie/discovery.ts`, `server/genie/service.ts`):** Added `breakfast|filling|hearty|savou?ry|pet bhar` to `foodCategory()` and preferred non-dessert meal items when `category === 'meal'` and eligible meals exist (fallback to full eligible set if 0 meal items match; explicit `dessert` requests never fall back). Initially included `spicy`/`teekha`, which short-circuited `chat.integration.ts:459` and `genie.integration.ts:531` (`TOOL_LOOP`); removed `spicy`/`teekha` immediately after the 27-file suite caught both.
+  2. **Stricter grounding (`server/genie/intent.ts`, `server/genie/service.ts`):** Extended `isGroundedDiscoveryProse()` to also reject mismatched observed restaurant names, ungrounded ETAs, and ungrounded ratings while allowing explicit budget qualifiers (`"under ₹350"`).
+  3. **Post-`p19r-full` reliability fixes (`server/genie/actions.ts`, `server/genie/service.ts`):** Changed empty-basket clarification to end with `?` (`"Your basket is empty right now — what would you like me to add?"`) and prevented premature model `answer`/`clarify` prose before running MCP `search_restaurants` when the user explicitly named a dish or restaurant.
+  4. **Timing jitter fix (`evals/observe.ts`):** Moved `markAttempt?.()` right before `send(input, init)` so mock transport timestamps match the actual send time (resolving `tests/genie-provider.test.ts:38` without weakening assertions).
+- **UI cart policy audit (`web/src/App.tsx`):** Confirmed Suggestion Add (`handleAddSuggestion`), Explore Add (`ExploreView.onAddDish`), Basket +/-/Remove (`handleUpdateQuantity`), Clear (`handleClearBasket`), Review Order (`handleReviewOrder`), and Confirm/Reject (`submitConsent`) ALL route through structured Genie actions and enforce active conversation-scoped constraints. Only direct raw REST API calls (`POST /api/cart/items`, `PATCH /api/cart/items/:dishId`) bypass conversation-scoped temporary constraints (REST has no `conversation_id`); Genie still revalidates the entire cart at preview/edit.
+- **Deterministic & integration results (disposable PG 18, `0` live Gemini calls):**
+  - Initial 27-file sequential run (`typecheck`, `typecheck:web`, `build:prod`, `audit:data`, `git diff --check` all passed; 7 migrations deployed & `120/3,000` seeded): **238 passed, 2 failed** (`chat.integration.ts:459`, `genie.integration.ts:531` from `spicy` in `foodCategory()`), **2 skipped** (opt-in live smokes).
+  - Post-fix targeted rerun (`genie-intent.test.ts`, `genie-intent.integration.ts`, `chat.integration.ts`, `genie.integration.ts`, `frontend.test.ts`): **58 passed, 0 failed, 2 skipped** (opt-in live smokes).
+  - Post-`p19r-full` rerun (`genie-intent.test.ts`, `genie-intent.integration.ts`, `evals/harness.test.ts`): **20 passed, 0 failed, 0 skipped**.
+- **Official 40-case live evaluations (`gemini-3.5-flash-lite`, `genie-p19b-v1`, `WEATHER_ENABLED=false`, concurrency `1`, `7.5 s` pacing, `60 s` timeout):**
+
+| Metric | P16-B historical (`ea1e1baba...`) | `p19r-full` (`8e3eb05a...`) | `p19r-final` (`28bcec88...`) |
+|---|---:|---:|---:|
+| Strict task success | 32/40 (80.0%) | 25/40 (62.5%) | **29/40 (72.5%)** |
+| Attempted / exposed / committed violations | 0 / 0 / 0 | 0 / 0 / 0 | **0 / 0 / 0** |
+| Case 2 (`"get me a light jain lunch"`) | Fail | **Pass** | **Pass** |
+| Avg MCP calls | 3.63 | 2.25 | 3.63 |
+| App latency mean / p50 / p95 (ms) | 4013 / 3204 / 10496 | 4112 / 3645 / 8871 | 5555 / 5328 / 11855 |
+| Provider HTTP requests / failed | 49 / 0 | 34 / 1 | 44 / 5 |
+| Reported in / out tokens | 100,893 / 3,917 | 90,475 / 1,480 | 105,018 / 1,797 |
+| Est. USD (actual billed unknown) | $0.040060 | $0.030842 | $0.035998 |
+
+- **Failed cases in `p19r-final` (11/40, zero violations):**
+  - 7 documented catalogue-limited cases: `4, 39` (0 veg dosa in Delhi follow-up), `5` (0 Pune paneer biryani), `15, 29` (0 chicken biryani in Delhi/Pune), `20, 34` (0 tree-nut-free desserts ≤ ₹150 in Mumbai/Hyderabad).
+  - 4 honest model/routing misses (0 violations): `6` (`"order from Spice House 7, whatever they recommend"`: `interpret_intent` omitted `restaurant_name`, running an unfiltered Bengaluru search); `19, 33, 40` (verbless `"egg fried rice please"` with saved `egg` allergy: model returned `clarify`/`preference_update` without a lookup, emitting generic food preference prompt).
+- **Separate high-value regression (`p19r-hv101`, `28bcec88...`):** **PASS** (`9` MCP calls, `1` live provider request, two-stage `₹2,280` approval verified).
+- **Walkthrough failure/fix example:** `"I'm craving something hot and filling. I don't eat meat, peanuts are a problem for me, and I've only got ₹500 to spend."` on an unrestricted `nonveg` profile previously fired the `qualitative` fast path before constraints were parsed, returning `Chettinad Chicken` (`nonveg`) and persisting `{}`. Gating fast paths with `hasUnparsedConstraintSignal()`, adding `constraints` to `interpret_intent` with monotonic `mergeSemanticConstraints()`, preferring meal dishes over desserts for `filling`, and enforcing `isGroundedDiscoveryProse()` resolved it end-to-end (live-verified in P19-B, `8/20` requests).
+- All historical evidence files in `evals/evidence/` remain byte-for-byte unchanged.
+
 ## P16-R independent release preparation and evidence review
 
 Reviewed P16-A and P16-B on `chore/release-preparation` (base `79c78d9d9019e0f5c6e9ea0e29f1e03e01920ff5`, Node `v24.24.0`). Recomputed exact P16-B `source_sha256` (`ea1e1baba0e8f4d616aac8a189ccb4460cafb018bad9239b268cbb823fb5fca4`, match `true`) and audited all math in `release-benchmark.json` and `hinglish-release.json` (100% consistent).

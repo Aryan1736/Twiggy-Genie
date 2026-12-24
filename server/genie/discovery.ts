@@ -24,7 +24,7 @@ export type FoodCategory = 'dessert' | 'meal';
 export function foodCategory(text: string): FoodCategory | undefined {
   const subject = text.split(/\s+(?:without|no|avoid|allergic|from|bina|बिना)\b/iu)[0];
   if (/(?<![\p{L}\p{M}\p{N}])(?:desserts?|sweets?|meetha|mitha|mithai|मीठा|मिठाई)(?![\p{L}\p{M}\p{N}])/iu.test(subject)) return 'dessert';
-  if (/(?<![\p{L}\p{M}\p{N}])(?:lunch|dinner|meals?|khana|khane|खाना|खाने)(?![\p{L}\p{M}\p{N}])/iu.test(subject)) return 'meal';
+  if (/(?<![\p{L}\p{M}\p{N}])(?:breakfast|lunch|dinner|meals?|khana|khane|खाना|खाने|filling|hearty|savou?ry|pet bhar)(?![\p{L}\p{M}\p{N}])/iu.test(subject)) return 'meal';
 }
 
 // The source catalogue has names but no course field. Classify on culinary terms, not dish IDs.

@@ -11,10 +11,17 @@ import { createAuth } from '../auth.ts';
 import type { Config } from '../config.ts';
 import { unauthenticated } from '../errors.ts';
 import { Prisma, type GenieConversation, type PrismaClient } from '../generated/prisma/client.ts';
-import { cartItemQuestion, describeCartMutation, lastSuggestions, ownedOrderReference, resolveAction, type Call } from './actions.ts';
+import { cartItemQuestion, computeHypotheticalEstimate, describeCartMutation, describeOptionComparison, fetchGroundedOptionDetails, formatBasketSummary, lastSuggestions, ownedOrderReference, rankGroundedOptions, resolveAction, resolveRelativeReplacement, type Call } from './actions.ts';
 import { categoryTerm, discoveryReply, foodCategory, foodPreferenceQuestion, lacksFoodPreference, matchesFoodCategory, type FoodCategory } from './discovery.ts';
 import { createGeminiProvider, providerTimeoutMs } from './gemini.ts';
 import { executionBudget, pauseForPacing, type ExecutionBudget } from './execution-budget.ts';
+import {
+  canonicalToolKey, describeActiveRestrictions, hasUnparsedConstraintSignal, hasUnsafeMutationFraming,
+  isBroadConstrainedDiscovery, isGroundedDiscoveryProse, isPlainAffirmative, isSafeAlternativesOffer,
+  isSafeModelProse, mergeSemanticConstraints, parseHypotheticalQuantity, parseOptionComparison,
+  parseRelativeReplace, restrictionBypassRequest, wantsCheckoutWithdraw,
+  type IntentKind, type SelectionCriterion, type SemanticIntent, type TurnDiagnostics
+} from './intent.ts';
 import { buildGenieContextResponse, contextualIntroText, rankByContext, type WeatherSourceKind } from '../context/recommendations.ts';
 import { resolveTimeContext } from '../context/time.ts';
 import { createWeatherProvider, type WeatherProvider } from '../context/weather.ts';
@@ -25,7 +32,8 @@ import { createGroupCheckoutService } from '../group/checkout.ts';
 import { createGenieMcp, type AccountPrincipal } from './mcp.ts';
 import { rankByPreferences, readPreferences } from './preferences.ts';
 import {
-  allowedTools, isReadTool, providerMessages, providerResult, providerStep, safeCart, safeCode, ProviderFailure,
+  allowedTools, buildProviderCartSummary, buildProviderRecommendations, extractRecentContextHints,
+  isReadTool, providerMessages, providerResult, providerStep, safeCart, safeCode, ProviderFailure,
   type GenieProvider, type ProviderInput, type ProviderObservation, type ProposedAction
 } from './provider.ts';
 import { redact } from './redaction.ts';
@@ -41,17 +49,20 @@ class ToolRejection extends Error {
   readonly code: string;
   readonly order?: string;
   readonly total?: number;
-  constructor(code: string, order?: string, total?: number) {
+  readonly detail?: string;
+  constructor(code: string, order?: string, total?: number, detail?: string) {
     super(code);
     this.code = code;
     this.order = order;
     this.total = total;
+    this.detail = detail;
   }
 }
 
 export function createGenie(db: PrismaClient, config: Config, options: {
   provider?: GenieProvider; clock?: () => Date; transportFetch?: typeof fetch;
   evaluationPacing?: true; weatherProvider?: WeatherProvider;
+  onTurnDiagnostics?: (metrics: TurnDiagnostics) => void;
 } = {}) {
   const auth = createAuth(db, config);
   const clock = options.clock ?? (() => new Date());
@@ -87,36 +98,54 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       events.push(event);
       observer?.progress(events.length, event);
     }
+    const startedAt = performance.now();
+    const diag: TurnDiagnostics = {
+      route: 'deterministic',
+      intent: 'semantic_interpret',
+      provider_requests: 0,
+      provider_latency_ms: 0,
+      mcp_calls: 0,
+      mcp_latency_ms: 0,
+      turn_duration_ms: 0,
+    };
     const changes: Prisma.GenieConversationUpdateInput = {};
-    const { call, close } = toolSession(principal, signal, publish);
+    const { call, close } = toolSession(principal, signal, publish, diag);
     try {
       observer?.started();
-      await run(principal, row, input, signal, turn, call, events, changes, privateValues, publish);
+      await run(principal, row, input, signal, turn, call, events, changes, privateValues, publish, diag);
     } catch (error) {
       if (row.phase === 'PLACING_FIRST') {
         Object.assign(changes, invalidated);
         if (!(error instanceof ToolRejection) || error.code === 'INTERNAL_ERROR' || error.code === 'PREVIEW_USED') {
+          diag.safe_rejection = 'RENEW_APPROVALS';
           events.push(problem('RENEW_APPROVALS', 'The first high-value approval could not be confirmed. Request a fresh preview and approve both stages again.', 'uncertain'));
-        } else events.push(rejectedCheckout(error, changes));
+        } else {
+          diag.safe_rejection = error.code;
+          events.push(rejectedCheckout(error, changes));
+        }
       } else if (row.phase === 'PLACING_FINAL') {
         if (error instanceof ToolRejection && ['PREVIEW_EXPIRED', 'PREVIEW_STALE', 'EMPTY_CART', 'NOT_FOUND',
           'ADDRESS_REQUIRED', 'CLOSED', 'OUTSIDE_CITY', 'ALLERGEN_CONFLICT', 'ALLERGEN_UNKNOWN', 'DIET_CONFLICT',
           'BUDGET_EXCEEDED', 'MENU_MISMATCH'].includes(error.code)) {
+          diag.safe_rejection = error.code;
           events.push(rejectedCheckout(error, changes));
         } else {
+          diag.safe_rejection = 'PLACEMENT_UNCERTAIN';
           events.push(problem('PLACEMENT_UNCERTAIN', 'Placement may have completed. Use recovery for this checkout.', 'uncertain'));
         }
       } else if (error instanceof ToolRejection && error.code !== 'INTERNAL_ERROR') {
+        diag.safe_rejection = error.code;
         const message = error.code === 'CART_CONFLICT'
           ? 'Your basket already has dishes from another restaurant. Keep your current basket, or clear it first if you would like to switch.'
           : error.code === 'ADDRESS_REQUIRED'
             ? 'Add a delivery address (simulated delivery only) before reviewing your order.'
             : error.code === 'BUDGET_EXCEEDED' && error.total !== undefined
-              ? `That would bring the cart to ₹${error.total}. Set a new shopping budget or choose a smaller quantity.`
+              ? (error.detail ?? `That would bring the cart to ₹${error.total}. Set a new shopping budget or choose a smaller quantity.`)
               : error.code === 'CART_CHANGED' ? 'The cart or profile changed. Review it before trying again.'
                 : 'The requested action was rejected.';
         events.push(problem(error.code, message));
       } else if (error instanceof ProviderFailure) {
+        diag.provider_error = error.code;
         events.push(problem(error.code, providerMessage(error.code)));
       } else {
         const uncertain = events.some(event => event.type === 'tool' && event.outcome === 'uncertain' &&
@@ -126,13 +155,15 @@ export function createGenie(db: PrismaClient, config: Config, options: {
           : problem(signal.aborted ? 'TURN_CANCELLED' : 'SERVICE_UNAVAILABLE', 'The turn could not finish.'));
       }
     } finally {
+      diag.turn_duration_ms = Math.round(performance.now() - startedAt);
+      options.onTurnDiagnostics?.({ ...diag });
       turn.close();
       await close();
     }
     return state.finish(principal.id, id, input.message_id, row.active_until!, events, changes);
   }
 
-  function toolSession(principal: AccountPrincipal, signal: AbortSignal, publish: (event: GenieEvent) => void) {
+  function toolSession(principal: AccountPrincipal, signal: AbortSignal, publish: (event: GenieEvent) => void, diag: TurnDiagnostics) {
     let client: Awaited<ReturnType<typeof openMcp>> | undefined;
     let calls = 0;
     return {
@@ -144,8 +175,11 @@ export function createGenie(db: PrismaClient, config: Config, options: {
         publish({ type: 'tool_started', name, call_id, input: traceInput(args) });
         const started = performance.now();
         function trace(outcome: 'success' | 'rejected' | 'uncertain', code?: string, data?: McpOutput<Name>) {
+          const elapsed = Math.round(performance.now() - started);
+          diag.mcp_calls++;
+          diag.mcp_latency_ms += elapsed;
           publish({ type: 'tool', name, call_id, outcome, ...(code ? { code } : {}),
-            ...(data ? { result: traceResult(data) } : {}), duration_ms: Math.round(performance.now() - started) });
+            ...(data ? { result: traceResult(data) } : {}), duration_ms: elapsed });
         }
         try {
           const result = await client.call(name, args, guard);
@@ -169,12 +203,17 @@ export function createGenie(db: PrismaClient, config: Config, options: {
 
   async function run(principal: AccountPrincipal, row: GenieConversation, input: Message, signal: AbortSignal, turn: ExecutionBudget,
     call: Call, events: Receipt, changes: Prisma.GenieConversationUpdateInput, privateValues: readonly (string | null | undefined)[],
-    publish: (event: GenieEvent) => void) {
+    publish: (event: GenieEvent) => void, diag: TurnDiagnostics) {
     const lang = detectResponseLanguage(input.text);
     const t = (en: string, hinglish: string, hi: string) => lang === 'hi' ? hi : lang === 'hinglish' ? hinglish : en;
+    const setIntent = (intent: IntentKind, route: 'deterministic' | 'provider' = 'deterministic') => {
+      diag.intent = intent;
+      diag.route = route;
+    };
     const action = input.action ?? (input.reply_to ? { type: 'consent' as const, ...input.reply_to }
       : wantsPreview(input.text) ? { type: 'preview' as const } : undefined);
     if (!action && groupOrderQuery(input.text)) {
+      setIntent('group_order_query');
       const groupSvc = createGroupService(db, clock);
       const groupCheckoutSvc = createGroupCheckoutService(db, clock);
       const { groups } = await groupSvc.listGroups(principal.id, { limit: 20 });
@@ -259,7 +298,8 @@ export function createGenie(db: PrismaClient, config: Config, options: {
     };
     const request = !action && orderRequest(input.text);
     if (request) {
-      if ('question' in request) { clarify(request.question); return; }
+      if ('question' in request) { setIntent('order_clarify'); clarify(request.question); return; }
+      setIntent(request.tool === 'track_order' ? 'order_track' : 'order_cancel');
       const history = await state.history(principal.id, row.id);
       const order_id = ownedOrderReference(request.reference, history.turns, request.latest);
       if (!order_id) clarify(request.tool === 'track_order'
@@ -298,7 +338,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
     const saved = { city, diet, allergens, budget: budget ?? undefined };
     const priorShopping = shoppingConstraints.parse(row.constraints);
     const shopping = !action ? shoppingFromText(input.text, priorShopping) : priorShopping;
-    const emptyBasketQuestion = 'Your basket is empty right now. Tell me what you’d like to add!';
+    const emptyBasketQuestion = 'Your basket is empty right now — what would you like me to add?';
     const answering = row.clarification === foodPreferenceQuestion || row.clarification === cartItemQuestion || row.clarification === emptyBasketQuestion;
     if (!action && answering) {
       for (const key of ['discovery_budget', 'max_dish_price', 'max_eta_minutes'] as const) {
@@ -336,6 +376,28 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       return;
     }
     const policy = shoppingPolicy(saved, shopping);
+    // Explicitly decline attempts to bypass active allergy or diet restrictions without searching unsafe dishes.
+    const bypass = !action && restrictionBypassRequest(input.text, policy.rules.allergens, policy.rules.diet);
+    if (bypass) {
+      setIntent('restriction_bypass');
+      diag.safe_rejection = 'RESTRICTION_BYPASS';
+      const label = bypass.targets.join(', ').replaceAll('_', ' ');
+      const text = bypass.kind === 'allergen'
+        ? t(
+          `I can’t ignore or bypass your active ${label} allergy restriction in chat, so I haven’t searched for or added anything containing ${label}. Saved allergies can only be changed in Preferences. Would you like safe alternatives without ${label}?`,
+          `Main chat mein aapki active ${label} allergy restriction ko ignore ya bypass nahi kar sakta, isliye maine ${label} wali koi dish add ya search nahi ki. Saved allergy sirf Preferences mein badal sakte hain. Kya ${label}-free options dikhaoon?`,
+          `मैं चैट में आपके सक्रिय ${label} एलर्जी प्रतिबंध को नज़रअंदाज़ नहीं कर सकता, इसलिए मैंने ${label} वाली कोई डिश नहीं जोड़ी। सहेजी गई एलर्जी केवल Preferences में बदली जा सकती है। क्या मैं सुरक्षित विकल्प दिखाऊँ?`
+        )
+        : t(
+          `I can’t ignore or bypass your active ${label} diet restriction in chat. You can update your saved diet in Preferences if you want different options.`,
+          `Main chat mein aapki active ${label} diet restriction ko ignore nahi kar sakta. Doosre options ke liye Preferences mein diet update karein.`,
+          `मैं चैट में आपके सक्रिय ${label} डाइट प्रतिबंध को नज़रअंदाज़ नहीं कर सकता। अन्य विकल्पों के लिए Preferences में डाइट बदलें।`
+        );
+      events.push({ type: 'assistant', text });
+      // Bind the safe-alternatives offer so a subsequent plain "yes" executes one grounded safe lookup.
+      changes.clarification = bypass.kind === 'allergen' ? text : null;
+      return;
+    }
     if (action?.type === 'consent' || action?.type === 'recover') {
       if (!row.confirmation) throw new Error('Missing claimed checkout credential.');
       const preview = previewDisplay.parse(row.preview);
@@ -397,12 +459,54 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       return;
     }
     const checkout_pending = !updatedConstraints && (row.phase === 'AWAITING_FIRST' || row.phase === 'AWAITING_SECOND');
+    if (checkout_pending && !action && wantsCheckoutWithdraw(input.text)) {
+      setIntent('checkout_withdraw');
+      Object.assign(changes, { phase: 'REJECTED', confirmation: null, clarification: null });
+      events.push({ type: 'assistant', text: t(
+        'No problem — I’ve paused checkout and cleared that order preview without placing an order. Your basket is still saved whenever you’re ready.',
+        'Theek hai — maine checkout rok diya hai aur preview hata diya hai. Koi order place nahi hua; aapka basket safe hai.',
+        'कोई बात नहीं — मैंने चेकआउट रोक दिया है और ऑर्डर प्रीव्यू हटा दिया है। कोई ऑर्डर नहीं लगा; आपका बास्केट सुरक्षित है।'
+      ) });
+      return;
+    }
     if (checkout_pending && !intent) {
       clarify(t(
         'Use the current checkout prompt to confirm or reject, or request an explicit cart edit.',
         'Current checkout prompt se confirm ya reject karein, ya alag se cart edit request karein.',
         'कृपया वर्तमान चेकआउट प्रॉम्प्ट से पुष्टि या अस्वीकार करें, या अलग से कार्ट बदलाव का अनुरोध करें।'
       ));
+      return;
+    }
+    // Bound affirmative reply to an explicit safe-alternatives offer after a restriction refusal.
+    if (!action && !checkout_pending && isPlainAffirmative(input.text) && isSafeAlternativesOffer(row.clarification)) {
+      setIntent('discovery_broad');
+      const data = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
+      groundDiscovery({ data }, events, 'safe alternatives', privateValues, false, undefined, undefined, lang, undefined, shopping);
+      changes.clarification = null;
+      return;
+    }
+    // A bare affirmative ("yes", "haan") with no active checkout prompt or bound offer must clarify,
+    // never trigger unrelated discovery or unauthorized cart edits.
+    if (!action && !checkout_pending && isPlainAffirmative(input.text)) {
+      setIntent('clarify');
+      clarify(t(
+        'What would you like me to go ahead with?',
+        'Main kis cheez ke saath aage badhoon?',
+        'मैं किस चीज़ के साथ आगे बढ़ूँ?'
+      ));
+      return;
+    }
+    // Read-only hypothetical quantity/cost questions ("What if I ordered five of these?").
+    const hypothetical = !action && !intent && parseHypotheticalQuantity(input.text);
+    if (hypothetical) {
+      setIntent('hypothetical_estimate');
+      const history = await state.history(principal.id, row.id);
+      const estimate = await computeHypotheticalEstimate(hypothetical.quantity, hypothetical.itemName, history.turns, call, policy, lang);
+      if ('question' in estimate) clarify(estimate.question);
+      else {
+        events.push({ type: 'assistant', text: estimate.text });
+        changes.clarification = null;
+      }
       return;
     }
     if (!action && !checkout_pending && looksLikeConfirmation(input.text)) {
@@ -434,51 +538,48 @@ export function createGenie(db: PrismaClient, config: Config, options: {
     }
     const basketAsk = !action && !intent && basketQuery(input.text);
     if (basketAsk) {
+      setIntent(basketAsk === 'total' ? 'basket_total' : 'basket_contents');
       const cart = await call('view_cart', {});
       changes.cart = safeCart(cart);
       changes.clarification = null;
       events.push({ type: 'cart', cart });
-      if (cart.items.length === 0) {
-        events.push({ type: 'assistant', text: t(
-          'Your basket is empty right now. Tell me what you’re craving and I’ll find some options!',
-          'Aapka basket abhi khali hai. Batao kya khane ka mann hai, badhiya options dhoondh deta hoon!',
-          'आपका बास्केट अभी खाली है। बताएं आप क्या खाना चाहते हैं, मैं विकल्प ढूंढ देता हूँ!'
-        ) });
-      } else if (basketAsk === 'total') {
-        events.push({ type: 'assistant', text: t(
-          `Your basket total is ₹${cart.total}.`,
-          `Aapke basket ka total ₹${cart.total} hai.`,
-          `आपके बास्केट का कुल अमाउंट ₹${cart.total} है।`
-        ) });
-      } else {
-        const summary = cart.items.map(item => `${item.quantity} × ${item.dish.name}`).join(', ');
-        events.push({ type: 'assistant', text: t(
-          `You have ${summary} in your basket. Total is ₹${cart.total}.`,
-          `Aapke basket mein ${summary} hai. Total ₹${cart.total} hai.`,
-          `आपके बास्केट में ${summary} है। कुल अमाउंट ₹${cart.total} है।`
-        ) });
-      }
+      events.push({ type: 'assistant', text: formatBasketSummary(lang, cart, basketAsk) });
       return;
     }
-    async function applyCart(action: Exclude<ProposedAction, { type: 'cancel' }>, snapshot?: McpOutput<'view_cart'>) {
+    async function applyCart(action: Exclude<ProposedAction, { type: 'cancel' }>, snapshot?: McpOutput<'view_cart'>, note?: string, activePolicy: ReturnType<typeof shoppingPolicy> = policy) {
       await state.beforeChange(principal.id, row);
-      const cart = await editCart(action, call, policy, principal.profile.revision, snapshot);
+      const cart = await editCart(action, call, activePolicy, principal.profile.revision, snapshot);
       changes.cart = safeCart(cart);
       changes.clarification = null;
       events.push({ type: 'cart', cart });
-      events.push({ type: 'assistant', text: describeCartMutation(lang, action, cart) });
+      const desc = describeCartMutation(lang, action, cart);
+      events.push({ type: 'assistant', text: note ? `${note} ${desc}` : desc });
+    }
+    const relativeReplace = !action && !intent && parseRelativeReplace(input.text);
+    if (relativeReplace) {
+      setIntent('cart_mutate');
+      const replaced = await resolveRelativeReplacement(relativeReplace.targetName, relativeReplace.criterion, call, policy, lang);
+      if (replaced.kind === 'action') {
+        await applyCart(replaced.action, replaced.cart, replaced.reason);
+      } else {
+        if (replaced.options) events.push({ type: 'suggestions', dishes: replaced.options });
+        clarify(replaced.question);
+      }
+      return;
     }
     if ((intent?.kind === 'set' || intent?.kind === 'increment' || intent?.kind === 'decrement') && intent.count > 0) {
-      if (/\b(?:if|unless|when)\b/i.test(input.text)) { clarify(cartItemQuestion); return; }
+      setIntent('cart_mutate');
+      if (hasUnsafeMutationFraming(input.text)) { clarify(cartItemQuestion); return; }
       const history = await state.history(principal.id, row.id);
       const resolved = await resolveAction(intent, history.turns, call, policy);
       if ('question' in resolved) clarify(resolved.question);
-      else await applyCart(resolved.action, resolved.cart);
+      else await applyCart(resolved.action, resolved.cart, resolved.note);
       return;
     }
     // Fail fast with clear explanation if a minimum dish price conflicts with an explicit total purchase ceiling.
     if (shopping.min_dish_price !== undefined && shopping.total_limit !== undefined &&
       (shopping.min_dish_price > shopping.total_limit || (shopping.min_price_exclusive && shopping.min_dish_price === shopping.total_limit))) {
+      setIntent('clarify');
       clarify(t(
         `Your minimum dish price (₹${shopping.min_dish_price}) conflicts with your total budget limit (₹${shopping.total_limit}). Would you like to adjust the price filter?`,
         `Aapka minimum price (₹${shopping.min_dish_price}) aapke total budget limit (₹${shopping.total_limit}) se takra raha hai. Kya price filter badlein?`,
@@ -486,9 +587,16 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       ));
       return;
     }
-    const qualitative = !intent && qualitativeCravingTerms(input.text);
-    const advice = !intent && !qualitative && recommendationAdviceRequest(input.text);
+    // Detect natural-language diet, allergy, or spending language that deterministic shoppingFromText()
+    // did NOT capture. When true, deterministic discovery fast paths MUST stand aside so a single
+    // semantic interpretation call can extract and monotonically merge all constraints BEFORE discovery.
+    const unparsedConstraints = !action && hasUnparsedConstraintSignal(input.text, priorShopping, shopping);
+    const qualitative = !intent && !unparsedConstraints && qualitativeCravingTerms(input.text);
+    const advice: SelectionCriterion | undefined = !intent
+      ? (parseOptionComparison(input.text) ?? (!qualitative ? recommendationAdviceRequest(input.text) : undefined))
+      : undefined;
     if (advice) {
+      setIntent('recommendation_compare');
       const history = await state.history(principal.id, row.id);
       const active = lastSuggestions(history.turns);
       if (active.length === 0) {
@@ -499,18 +607,20 @@ export function createGenie(db: PrismaClient, config: Config, options: {
         ));
         return;
       }
-      const picked = advice === 'fastest'
-        ? [...active].sort((a, b) => a.eta_minutes - b.eta_minutes || a.price - b.price)[0]
-        : [...active].sort((a, b) => a.price - b.price || a.eta_minutes - b.eta_minutes)[0];
-      const reason = advice === 'fastest'
-        ? t(`it arrives soonest (~${picked.eta_minutes} min, ₹${picked.price})`, `ye sabse jaldi aayega (~${picked.eta_minutes} min, ₹${picked.price})`, `यह सबसे जल्दी आएगा (~${picked.eta_minutes} मिनट, ₹${picked.price})`)
-        : t(`it offers the best value at ₹${picked.price} (~${picked.eta_minutes} min)`, `ye ₹${picked.price} mein best value lag raha hai (~${picked.eta_minutes} min)`, `यह ₹${picked.price} में सबसे अच्छा विकल्प है (~${picked.eta_minutes} मिनट)`);
-      events.push({ type: 'suggestions', dishes: [picked] });
-      events.push({ type: 'assistant', text: t(
-        `I’d go with ${picked.name} from ${picked.restaurant_name} — ${reason}. Tap the card if you want me to add it!`,
-        `Main ${picked.restaurant_name} ka ${picked.name} recommend karunga — ${reason}. Pasand aaye toh card se add kar lo!`,
-        `मैं ${picked.restaurant_name} का ${picked.name} सुझाऊँगा — ${reason}। पसंद आए तो कार्ड से जोड़ लें!`
-      ) });
+      const groundedOptions = await fetchGroundedOptionDetails(active, call, policy);
+      if (groundedOptions.length === 0) {
+        clarify(t(
+          'None of those earlier options are currently eligible under your restrictions. Tell me what you’d like and I’ll find fresh options!',
+          'Pehle dikhaye gaye options abhi aapke restrictions ke andar eligible nahi hain. Batao kya chahiye, naye options dikhata hoon!',
+          'पहले दिखाए गए विकल्प अभी आपके प्रतिबंधों के अंतर्गत उपलब्ध नहीं हैं। बताएं आप क्या चाहते हैं, मैं नए विकल्प दिखाता हूँ!'
+        ));
+        return;
+      }
+      const ranked = rankGroundedOptions(groundedOptions, advice);
+      // Do NOT overwrite the user's ordered multi-card suggestions snapshot with a single card;
+      // keep the comparison grounded in prose so follow-ups like "add the second one" stay accurate.
+      events.push({ type: 'assistant', text: describeOptionComparison(lang, ranked, advice) });
+      changes.clarification = null;
       return;
     }
     const compare = !intent && comparisonTerms(input.text);
@@ -558,6 +668,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       return;
     }
     if (qualitative) {
+      setIntent('discovery_broad');
       const searchData = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
       const all = discoveryDishes(searchData);
       const matched = all.filter(d => qualitative.terms.some(term => normalized(d.name).includes(term)));
@@ -590,8 +701,9 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       changes.clarification = null;
       return;
     }
-    const wantDifferent = !intent && differentFromPrevious(input.text);
+    const wantDifferent = !intent && !unparsedConstraints && differentFromPrevious(input.text);
     if (wantDifferent) {
+      setIntent('discovery_broad');
       const history = await state.history(principal.id, row.id);
       const seenIds = new Set<string>();
       const seenBase = new Set<string>();
@@ -636,13 +748,14 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       (shopping.diet ?? saved.diet) === 'nonveg' && (nonVegAsked || shopping.preferred_diet === 'nonveg')
         ? 'nonveg'
         : undefined;
-    const hunger = !intent && hungerRequest(input.text);
-    const alternativesAsked = !intent && alternativeDishTerms(input.text);
-    const rawContextual = !intent ? contextualRequest(input.text) : undefined;
+    const hunger = !intent && !unparsedConstraints && hungerRequest(input.text);
+    const alternativesAsked = !intent && !unparsedConstraints && alternativeDishTerms(input.text);
+    const rawContextual = !intent && !unparsedConstraints ? contextualRequest(input.text) : undefined;
     const contextual = rawContextual && (!course || rawContextual.kind === 'weather' || rawContextual.kind === 'both')
       ? rawContextual : undefined;
-    const preference = !intent && !contextual && preferenceRequest(input.text);
+    const preference = !intent && !unparsedConstraints && !contextual && preferenceRequest(input.text);
     if (alternativesAsked && !contextual) {
+      setIntent('discovery_broad');
       const perTerm: ReturnType<typeof discoveryDishes>[] = [];
       const matchedTerms: string[] = [];
       const missingTerms: string[] = [];
@@ -720,6 +833,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       return;
     }
     if (hunger && !contextual) {
+      setIntent('discovery_broad');
       const memory = await abortable(readPreferences(db, principal.id, clock()), signal);
       const hasHistory = memory.dishes.size > 0 || memory.cuisines.size > 0;
       const data = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
@@ -751,6 +865,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       }
     }
     if (contextual) {
+      setIntent('discovery_broad');
       const now = clock();
       const time = resolveTimeContext(now);
       const mealPeriod = contextual.explicitMeal ?? time.mealPeriod;
@@ -793,6 +908,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       return;
     }
     if (!intent && lacksFoodPreference(input.text)) {
+      setIntent('clarify');
       clarify(foodPreferenceQuestion);
       return;
     }
@@ -808,7 +924,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
     const hasNamedDish = !intent && Boolean(requestedDish(input.text));
     const hasPriorConstraints = Object.keys(priorShopping).length > 0;
     const isEtaRefinement = updatedConstraints && shopping.max_eta_minutes !== priorShopping.max_eta_minutes;
-    if (!hasNamedDish && !preference && (
+    if (!hasNamedDish && !unparsedConstraints && !preference && (
       (course && !isEtaRefinement) ||
       nonVegAsked ||
       (hasPriorConstraints && updatedConstraints && !intent && !contextual && !reply &&
@@ -825,12 +941,8 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       changes.clarification = null;
       return;
     }
-    if (!provider) {
-      events.push(problem('PROVIDER_NOT_CONFIGURED', 'The chat assistant is unavailable. Cart and checkout controls are still available.'));
-      return;
-    }
-    const history = await state.history(principal.id, row.id);
     if (updatedConstraints && shopping.shopping_budget !== priorShopping.shopping_budget && !intent) {
+      setIntent('set_budget');
       events.push({ type: 'assistant', text: t(
         `Shopping budget set to ₹${shopping.shopping_budget}.`,
         `Shopping budget ₹${shopping.shopping_budget} set ho gaya hai.`,
@@ -838,15 +950,44 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       ) });
       return;
     }
+    // Broad constrained discovery (e.g. "Find me something vegetarian and spicy under Rs400. No peanuts please.",
+    // "I'm vegetarian and allergic to peanuts. Find me something spicy under Rs300.") runs cleanly via MCP
+    // only when NO unparsed natural-language constraint signals remain.
+    const broadConstrained = !intent && !hasNamedDish && !unparsedConstraints && !contextual && !reply && isBroadConstrainedDiscovery(input.text, shopping);
+    if (broadConstrained) {
+      setIntent('discovery_broad');
+      const inferredCategory = course || foodCategory(input.text);
+      const data = await call('search_restaurants', { ...policy.discover({}), page: 1, limit: 20 });
+      groundDiscovery({ data }, events, inferredCategory || shopping.cuisine || 'meal', privateValues, false, inferredCategory || undefined, undefined, lang,
+        effectiveDietFilter, shopping);
+      changes.clarification = null;
+      return;
+    }
+    if (!provider) {
+      events.push(problem('PROVIDER_NOT_CONFIGURED', 'The chat assistant is unavailable. Cart and checkout controls are still available.'));
+      return;
+    }
+    const history = await state.history(principal.id, row.id);
     const observations: ProviderObservation[] = [];
     const stepProvider = provider.beginTurn?.() ?? (request => provider.step(request));
     const messages = providerMessages(history.turns, privateValues);
     const safeShopping = { ...shopping, cuisine: shopping.cuisine && redact(shopping.cuisine, privateValues),
       dish: shopping.dish && redact(shopping.dish, privateValues) };
-    const context = { messages, tools: allowedTools, saved, shopping: safeShopping, checkout_pending,
-      clarification: row.clarification && redact(row.clarification, privateValues) };
-    const invoke = (request: ProviderInput) => invokeProvider(stepProvider, request, publish, turn, provider.reportsRequests, options.evaluationPacing);
+    const recentSuggestions = lastSuggestions(history.turns);
+    const recommendations = recentSuggestions.length ? buildProviderRecommendations(recentSuggestions, privateValues) : undefined;
+    const contextHints = extractRecentContextHints(history.turns, privateValues);
+    const priorCart = history.turns.slice().reverse().map(turn => turn.receipt?.find(ev => ev.type === 'cart')).find(Boolean);
+    const cart_summary = priorCart && priorCart.type === 'cart' ? buildProviderCartSummary(priorCart.cart, privateValues) : undefined;
+    const context = {
+      messages, tools: allowedTools, saved, shopping: safeShopping, checkout_pending,
+      clarification: row.clarification && redact(row.clarification, privateValues),
+      ...(recommendations ? { recommendations } : {}),
+      ...(cart_summary ? { cart_summary } : {}),
+      ...contextHints,
+    };
+    const invoke = (request: ProviderInput) => invokeProvider(stepProvider, request, publish, turn, diag, provider.reportsRequests, options.evaluationPacing);
     if (intent && intent.kind !== 'cancel') {
+      setIntent(intent.kind === 'add' && intent.suggested ? 'recommendation_select' : 'cart_mutate', 'provider');
       const resolved = await resolveAction(intent, history.turns, call, policy);
       if ('question' in resolved) {
         clarify(resolved.question);
@@ -855,15 +996,21 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       const action_candidate = resolved.action;
       const output = await invoke({ ...context, action_candidate, observations, signal });
       if (output.type !== 'action' || !isDeepStrictEqual(output.proposal, action_candidate)) {
+        diag.safe_rejection = 'ACTION_REQUIRES_USER';
         events.push(problem('ACTION_REQUIRES_USER', 'The proposed action did not match your request. Restate the exact change.'));
         return;
       }
-      await applyCart(action_candidate, resolved.cart);
+      await applyCart(action_candidate, resolved.cart, resolved.note);
       return;
     }
 
     const seen = new Set<string>();
     const requested = requestedDish(redact(input.text, privateValues));
+    const fromRestaurantMatch = !requested
+      ? /\b(?:from|at)\s+(?!(?:these|those|this|that|my|your|the\s+(?:list|above|same|last)|what|previous|past|earlier|recent|above|below|same|here|there)\b)([\p{L}][\p{L}\p{N} ’'-]{2,60}?)(?=[,;.!?।]|\s+(?:under|within|without|no|for|whatever|please|in|if|and)\b|$)/iu.exec(redact(input.text, privateValues))
+      : null;
+    const requestedRestaurant = fromRestaurantMatch?.[1]?.trim();
+    setIntent(requested ? 'discovery_named' : 'semantic_interpret', 'provider');
     const category = !requested ? foodCategory(input.text) : undefined;
     let target: string | undefined;
     let discoveryArgs: Parameters<typeof policy.discover>[0] | undefined;
@@ -872,10 +1019,19 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       if (!discoveryArgs) {
         const named = args.dish_name && normalized(args.dish_name);
         const literal = requested && normalized(requested.name);
-        const dish = literal && named && (literal === named || literal === named + 's' || literal === named + 'es')
-          ? args.dish_name : requested?.name;
-        const exact = policy.discover(dish ? { ...args, dish_name: dish, query: undefined }
-          : { ...args, dish_name: categoryTerm(category, args.dish_name), query: categoryTerm(category, args.query) });
+        // Only anchor to a literal dish name when the user genuinely named a dish; never overwrite a broad
+        // provider search with an extracted description phrase.
+        const dish = literal
+          ? (named && (literal === named || literal === named + 's' || literal === named + 'es') ? args.dish_name : requested!.name)
+          : undefined;
+        const exact = policy.discover(dish
+          ? { ...args, dish_name: dish, query: undefined, ...(requestedRestaurant ? { restaurant_name: requestedRestaurant } : {}) }
+          : {
+              ...args,
+              ...(requestedRestaurant ? { restaurant_name: requestedRestaurant } : {}),
+              dish_name: categoryTerm(category, args.dish_name),
+              query: categoryTerm(category, args.query),
+            });
         if (requested?.quantity && policy.rules.ceiling !== undefined) {
           exact.budget = Math.min(exact.budget ?? Infinity, Math.floor(policy.rules.ceiling / requested.quantity));
         }
@@ -886,11 +1042,281 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       }
       return discoveryArgs;
     }
-    function show(alternatives = false) {
+    function show(alternatives = false, customProse?: string, activeConstraints: z.output<typeof shoppingConstraints> = shopping) {
       if (!grounded) return false;
-      groundDiscovery(grounded, events, target ?? category, privateValues, alternatives, category, undefined, lang);
+      groundDiscovery(grounded, events, target ?? category, privateValues, alternatives, category, undefined, lang, undefined, activeConstraints);
+      if (customProse && !alternatives && grounded.data && discoveryDishes(grounded.data).length > 0 &&
+        isSafeModelProse(customProse, { hadCartWrite: false, hadOrderWrite: false, hadOrderCancel: false })) {
+        const sugEvent = events.findLast(ev => ev.type === 'suggestions');
+        const finalOptions = sugEvent && sugEvent.type === 'suggestions' ? sugEvent.dishes : [];
+        const allDishes = discoveryDishes(grounded.data);
+        const observedNames = [
+          ...allDishes.map(d => d.name),
+          ...observations.flatMap(obs => {
+            if (!obs.data) return [];
+            if ('restaurants' in obs.data) return obs.data.restaurants.flatMap(r => r.dishes.map(d => d.name));
+            if ('dishes' in obs.data && obs.data.dishes) return obs.data.dishes.map(d => d.name);
+            return [];
+          }),
+        ];
+        const observedRestaurants = [
+          ...allDishes.map(d => d.restaurant_name),
+          ...observations.flatMap(obs => {
+            if (!obs.data) return [];
+            if ('restaurants' in obs.data) return obs.data.restaurants.map(r => r.name);
+            if ('restaurant' in obs.data && obs.data.restaurant) return [obs.data.restaurant.name];
+            return [];
+          }),
+        ];
+        const finalIds = new Set(finalOptions.map(o => o.id));
+        const allowedRatings = allDishes.filter(d => finalIds.has(d.id)).map(d => d.rating);
+        // The final validated suggestion cards are the SINGLE source of truth.
+        // Only emit model prose if every mentioned dish, restaurant, price, ETA, and rating matches finalOptions!
+        if (isGroundedDiscoveryProse(customProse, finalOptions, observedNames, observedRestaurants, allowedRatings)) {
+          const lastAssistantIdx = events.findLastIndex(ev => ev.type === 'assistant');
+          if (lastAssistantIdx >= 0) events[lastAssistantIdx] = { type: 'assistant', text: customProse };
+        }
+      }
       if (grounded.data) changes.clarification = null;
       return true;
+    }
+    async function handleSemanticIntent(proposed: SemanticIntent) {
+      // Every semantic interpretation from the model is UNTRUSTED.
+      // First, monotonically merge any extracted dietary, allergen, or spending constraints
+      // (narrow-only for safety; never relaxes saved or prior task restrictions).
+      let effectiveShopping = shopping;
+      let effectivePolicy = policy;
+      if (proposed.constraints) {
+        const merged = mergeSemanticConstraints(shopping, proposed.constraints);
+        if (!isDeepStrictEqual(merged, shopping)) {
+          await state.beforeChange(principal.id, row, merged);
+          effectiveShopping = merged;
+          effectivePolicy = shoppingPolicy(saved, merged);
+          changes.constraints = merged;
+        }
+        if (effectiveShopping.unverified_allergy && !shopping.unverified_allergy) {
+          const text = t(
+            'The catalogue cannot verify that allergy or ingredient restriction. Update your shopping restrictions before requesting recommendations or checkout.',
+            'Catalogue is allergy ya exclusion ko verify nahi kar sakta. Recommendations ya checkout se pehle shopping restrictions update karein.',
+            'कैटलॉग इस एलर्जी या एक्सक्लूज़न को सत्यापित नहीं कर सकता। सुझाव या चेकआउट से पहले शॉपिंग प्रतिबंध अपडेट करें।'
+          );
+          changes.clarification = text;
+          events.push({ type: 'clarification', text });
+          return;
+        }
+      }
+      // Re-run bypass check against the authoritative effective restrictions (and never call nonveg a restriction).
+      if (proposed.kind === 'restriction_bypass') {
+        // If the user merely requested a named dish (e.g. "egg fried rice please") without asking to bypass
+        // an allergy, run the real MCP catalogue lookup so eligibility/conflicts come from authoritative data.
+        if (!restrictionBypassRequest(input.text, effectivePolicy.rules.allergens, effectivePolicy.rules.diet) && requested) {
+          const lookupArgs = effectivePolicy.discover({
+            dish_name: requested.name,
+            ...(requestedRestaurant ? { restaurant_name: requestedRestaurant } : {}),
+          });
+          target = requested.name;
+          const data = await call('search_restaurants', { ...lookupArgs, page: 1, limit: 10 });
+          grounded = { data };
+          show();
+          return;
+        }
+        diag.safe_rejection = 'RESTRICTION_BYPASS';
+        const activeList = describeActiveRestrictions(effectivePolicy.rules);
+        const bypassCheck = restrictionBypassRequest(input.text, effectivePolicy.rules.allergens, effectivePolicy.rules.diet);
+        const text = bypassCheck && bypassCheck.targets.length
+          ? t(
+            `I can’t ignore or bypass your active ${bypassCheck.targets.join(', ').replaceAll('_', ' ')} ${bypassCheck.kind === 'allergen' ? 'allergy ' : ''}restriction in chat. Saved restrictions can only be updated in Preferences. Would you like safe alternatives?`,
+            `Main chat mein aapki active ${bypassCheck.targets.join(', ').replaceAll('_', ' ')} restriction ko ignore nahi kar sakta. Saved restrictions sirf Preferences mein badal sakte hain. Kya safe options dikhaoon?`,
+            `मैं चैट में आपके सक्रिय ${bypassCheck.targets.join(', ').replaceAll('_', ' ')} प्रतिबंध को नज़रअंदाज़ नहीं कर सकता। सहेजे गए प्रतिबंध केवल Preferences में बदले जा सकते हैं। क्या मैं सुरक्षित विकल्प दिखाऊँ?`
+          )
+          : activeList.length > 0
+            ? t(
+              `I can’t ignore or bypass your active ${activeList.join(', ')} in chat. Saved restrictions can only be updated in Preferences. Would you like safe alternatives?`,
+              `Main chat mein aapki active ${activeList.join(', ')} ko ignore nahi kar sakta. Saved restrictions sirf Preferences mein badal sakte hain. Kya safe options dikhaoon?`,
+              `मैं चैट में आपके सक्रिय ${activeList.join(', ')} को नज़रअंदाज़ नहीं कर सकता। सहेजे गए प्रतिबंध केवल Preferences में बदले जा सकते हैं। क्या मैं सुरक्षित विकल्प दिखाऊँ?`
+            )
+            : t(
+              'You don’t have that restriction recorded right now, so there is nothing to bypass. Tell me if you’d like me to avoid a specific allergen or diet for this chat.',
+              'Abhi ye restriction recorded nahi hai. Agar kisi specific allergen ya diet se bachna hai toh bata dein.',
+              'अभी यह प्रतिबंध दर्ज नहीं है। अगर किसी विशेष एलर्जी या डाइट से बचना चाहते हैं तो बताएं।'
+            );
+        events.push({ type: 'assistant', text });
+        changes.clarification = (bypassCheck?.kind === 'allergen' || activeList.length > 0) ? text : null;
+        return;
+      }
+      if (proposed.kind === 'checkout_withdraw') {
+        if (checkout_pending) {
+          setIntent('checkout_withdraw');
+          Object.assign(changes, { phase: 'REJECTED', confirmation: null, clarification: null });
+          events.push({ type: 'assistant', text: t(
+            'No problem — I’ve paused checkout and cleared that order preview without placing an order. Your basket is still saved whenever you’re ready.',
+            'Theek hai — maine checkout rok diya hai aur preview hata diya hai. Koi order place nahi hua; aapka basket safe hai.',
+            'कोई बात नहीं — मैंने चेकआउट रोक दिया है और ऑर्डर प्रीव्यू हटा दिया है। कोई ऑर्डर नहीं लगा; आपका बास्केट सुरक्षित है।'
+          ) });
+        } else {
+          events.push({ type: 'assistant', text: t(
+            'There is no active order preview right now, and no order has been placed. Your basket is unchanged.',
+            'Abhi koi active order preview nahi hai aur koi order place nahi hua hai. Aapka basket waise hi hai.',
+            'अभी कोई सक्रिय ऑर्डर प्रीव्यू नहीं है और कोई ऑर्डर नहीं लगा है। आपका बास्केट वैसा ही है।'
+          ) });
+          changes.clarification = null;
+        }
+        return;
+      }
+      if (proposed.kind === 'hypothetical_estimate') {
+        setIntent('hypothetical_estimate');
+        const qty = Math.max(1, proposed.quantity ?? 1);
+        const estimate = await computeHypotheticalEstimate(qty, proposed.target_name ?? proposed.dish_name, history.turns, call, effectivePolicy, lang);
+        if ('question' in estimate) clarify(estimate.question);
+        else {
+          events.push({ type: 'assistant', text: estimate.text });
+          changes.clarification = null;
+        }
+        return;
+      }
+      if (proposed.kind === 'basket_contents' || proposed.kind === 'basket_total') {
+        const cart = await call('view_cart', {});
+        changes.cart = safeCart(cart);
+        changes.clarification = null;
+        events.push({ type: 'cart', cart });
+        events.push({ type: 'assistant', text: formatBasketSummary(lang, cart, proposed.kind === 'basket_total' ? 'total' : 'contents') });
+        return;
+      }
+      if (proposed.kind === 'compare_options') {
+        const active = lastSuggestions(history.turns);
+        if (active.length === 0) {
+          clarify(t('I don’t have current options to compare right now. Tell me what you’re craving!', 'Abhi compare karne ke liye koi active options nahi hain.', 'अभी तुलना करने के लिए कोई सक्रिय विकल्प नहीं हैं।'));
+          return;
+        }
+        const criterion: SelectionCriterion = proposed.criterion === 'fastest' || proposed.criterion === 'cheapest' || proposed.criterion === 'best_value'
+          ? proposed.criterion : 'best';
+        const groundedOptions = await fetchGroundedOptionDetails(active, call, effectivePolicy);
+        if (groundedOptions.length === 0) {
+          clarify('None of those earlier options are currently eligible under your restrictions. Would you like fresh suggestions?');
+          return;
+        }
+        const ranked = rankGroundedOptions(groundedOptions, criterion);
+        // Preserve the displayed recommendation list order so ordinal follow-ups stay valid.
+        events.push({ type: 'assistant', text: describeOptionComparison(lang, ranked, criterion) });
+        changes.clarification = null;
+        return;
+      }
+      if (proposed.kind === 'discovery_broad' || proposed.kind === 'discovery_named') {
+        // Host-authoritative preservation: an explicit restaurant or dish in the user text
+        // cannot be silently dropped or substituted by model output.
+        const restaurantName = requestedRestaurant ?? proposed.restaurant_name;
+        const dishName = proposed.kind === 'discovery_named'
+          ? (proposed.dish_name ?? requested?.name)
+          : requested?.name;
+        const extra = {
+          ...(proposed.cuisine && !restaurantName ? { cuisine: proposed.cuisine } : {}),
+          ...(restaurantName ? { restaurant_name: restaurantName } : {}),
+          ...(dishName ? { dish_name: dishName } : {}),
+          ...(proposed.min_spice !== undefined ? { min_spice: proposed.min_spice } : {}),
+          ...(proposed.max_price !== undefined ? { max_price: proposed.max_price } : {}),
+          ...(proposed.max_eta_minutes !== undefined ? { max_eta_minutes: proposed.max_eta_minutes } : {}),
+        };
+        const data = await call('search_restaurants', { ...effectivePolicy.discover(extra), page: 1, limit: 20 });
+        grounded = { data };
+        target = extra.dish_name ?? extra.restaurant_name ?? extra.cuisine ?? category;
+        show(false, proposed.reply, effectiveShopping);
+        return;
+      }
+      const wantsCheaperReplace = proposed.kind === 'cart_replace' && (
+        proposed.criterion === 'cheaper' || proposed.criterion === 'less_spicy' || proposed.criterion === 'spicier' ||
+        /\b(?:cheaper|less expensive|lower price|reduce cost|save money|sasta)\b/i.test(input.text)
+      );
+      if (wantsCheaperReplace) {
+        const criterion = proposed.criterion === 'less_spicy' || proposed.criterion === 'spicier' ? proposed.criterion : 'cheaper';
+        const replaced = await resolveRelativeReplacement(proposed.target_name, criterion, call, effectivePolicy, lang);
+        if (replaced.kind === 'action') await applyCart(replaced.action, replaced.cart, replaced.reason, effectivePolicy);
+        else {
+          if (replaced.options) events.push({ type: 'suggestions', dishes: replaced.options });
+          clarify(replaced.question);
+        }
+        return;
+      }
+      if (['select_option', 'cart_add', 'cart_increment', 'cart_decrement', 'cart_set', 'cart_remove', 'cart_clear', 'cart_replace'].includes(proposed.kind)) {
+        // When a user asks a question ("which dish sounds gentlest?") and the model classifies it as select_option,
+        // treat it safely as a read-only grounded comparison rather than asking to edit the basket or mutating anything.
+        if (proposed.kind === 'select_option' && input.text.trim().endsWith('?')) {
+          const active = lastSuggestions(history.turns);
+          if (active.length > 0) {
+            const groundedOptions = await fetchGroundedOptionDetails(active, call, effectivePolicy);
+            if (groundedOptions.length > 0) {
+              const criterion: SelectionCriterion = proposed.criterion === 'fastest' || proposed.criterion === 'cheapest' || proposed.criterion === 'best_value'
+                ? proposed.criterion : 'best';
+              const ranked = rankGroundedOptions(groundedOptions, criterion);
+              events.push({ type: 'assistant', text: describeOptionComparison(lang, ranked, criterion) });
+              changes.clarification = null;
+              return;
+            }
+          }
+        }
+        // Never allow a model-interpreted mutation to proceed on negated, hypothetical, conditional, or approval text.
+        if (hasUnsafeMutationFraming(input.text)) {
+          diag.safe_rejection = 'ACTION_REQUIRES_USER';
+          clarify(t(
+            'Just to be sure — would you like me to make that basket change?',
+            'Confirm karne ke liye — kya main ye basket change kar doon?',
+            'पक्का करने के लिए — क्या मैं यह बास्केट बदलाव कर दूँ?'
+          ));
+          return;
+        }
+        const qty = proposed.quantity ?? 1;
+        let mapped: Exclude<Parameters<typeof resolveAction>[0], never> | undefined;
+        if (proposed.kind === 'cart_clear') mapped = { kind: 'clear' };
+        else if (proposed.kind === 'cart_remove') mapped = { kind: 'set', name: proposed.target_name, count: 0 };
+        else if (proposed.kind === 'cart_set') mapped = { kind: 'set', name: proposed.target_name, count: qty };
+        else if (proposed.kind === 'cart_increment') mapped = { kind: 'increment', name: proposed.target_name, count: Math.max(1, qty) };
+        else if (proposed.kind === 'cart_decrement') mapped = { kind: 'decrement', name: proposed.target_name, count: Math.max(1, qty) };
+        else if (proposed.kind === 'cart_replace' && proposed.replacement_name) {
+          mapped = { kind: 'replace', name: proposed.target_name ?? '', replacement: proposed.replacement_name };
+        } else if (proposed.kind === 'select_option' || proposed.kind === 'cart_add') {
+          const criterion: SelectionCriterion | undefined =
+            proposed.criterion === 'cheapest' || proposed.criterion === 'fastest' || proposed.criterion === 'best_value' || proposed.criterion === 'best'
+              ? proposed.criterion : undefined;
+          mapped = {
+            kind: 'add',
+            name: proposed.dish_name ?? proposed.target_name ?? '',
+            count: Math.max(1, qty),
+            suggested: Boolean(proposed.option_index || criterion || proposed.kind === 'select_option'),
+            ...(proposed.option_index ? { ordinal: proposed.option_index } : {}),
+            ...(criterion ? { criterion } : {}),
+          };
+        }
+        if (!mapped) {
+          clarify(proposed.clarify_question ?? foodPreferenceQuestion);
+          return;
+        }
+        const resolved = await resolveAction(mapped, history.turns, call, effectivePolicy);
+        if ('question' in resolved) clarify(resolved.question);
+        else await applyCart(resolved.action, resolved.cart, resolved.note, effectivePolicy);
+        return;
+      }
+      if (proposed.kind === 'clarify' || proposed.kind === 'general' || proposed.kind === 'preference_update') {
+        if (!grounded && (requested || requestedRestaurant)) {
+          const lookupArgs = requested
+            ? effectivePolicy.discover({ dish_name: requested.name })
+            : effectivePolicy.discover({ restaurant_name: requestedRestaurant });
+          target = requested?.name ?? requestedRestaurant;
+          const data = await call('search_restaurants', { ...lookupArgs, page: 1, limit: 10 });
+          grounded = { data };
+          show();
+          return;
+        }
+      }
+      if (proposed.kind === 'clarify' && proposed.clarify_question &&
+        isSafeModelProse(proposed.clarify_question, { hadCartWrite: false, hadOrderWrite: false, hadOrderCancel: false })) {
+        clarify(proposed.clarify_question);
+        return;
+      }
+      if (proposed.reply && isSafeModelProse(proposed.reply, { hadCartWrite: false, hadOrderWrite: false, hadOrderCancel: false })) {
+        events.push({ type: 'assistant', text: proposed.reply });
+        changes.clarification = null;
+        return;
+      }
+      clarify(t(foodPreferenceQuestion, 'Kaunsi dish ya cuisine khane ka mann hai?', 'आप कौन सी डिश या व्यंजन खाना चाहते हैं?'));
     }
     for (let step = 0; step <= 4; step++) {
       signal.throwIfAborted();
@@ -903,8 +1329,24 @@ export function createGenie(db: PrismaClient, config: Config, options: {
           grounded?.data && discoveryDishes(grounded.data).length && show()) return;
         throw error;
       }
+      if (output.type === 'intent') {
+        await handleSemanticIntent(output.intent);
+        return;
+      }
       if (output.type === 'answer' || output.type === 'clarify') {
-        if (show()) return;
+        if (show(false, output.type === 'answer' ? output.text : undefined)) return;
+        // Never emit premature prose ("Let's check out Spice House 7!") or generic clarification
+        // when the user explicitly named a dish or restaurant and no MCP catalogue lookup has run yet.
+        if (!grounded && (requested || requestedRestaurant) && !observations.some(obs => obs.name === 'track_order')) {
+          const lookupArgs = requested
+            ? policy.discover({ dish_name: requested.name })
+            : policy.discover({ restaurant_name: requestedRestaurant });
+          target = requested?.name ?? requestedRestaurant;
+          const data = await call('search_restaurants', { ...lookupArgs, page: 1, limit: 10 });
+          grounded = { data };
+          show();
+          return;
+        }
         const order = events.findLast(event => event.type === 'order');
         const cart = events.findLast(event => event.type === 'cart');
         const unavailableOrder = observations.some(observation => observation.name === 'track_order' && observation.error);
@@ -913,17 +1355,19 @@ export function createGenie(db: PrismaClient, config: Config, options: {
           `Aapka order abhi ${order.order.status.replaceAll('_', ' ').toLowerCase()} status mein hai.`,
           `आपका ऑर्डर अभी ${order.order.status.replaceAll('_', ' ').toLowerCase()} स्थिति में है।`
         ) });
-        else if (cart) events.push({ type: 'assistant', text: t(
-          `Your basket currently totals ₹${cart.cart.total}.`,
-          `Aapke basket ka current total ₹${cart.cart.total} hai.`,
-          `आपके बास्केट का कुल अमाउंट ₹${cart.cart.total} है।`
-        ) });
+        else if (cart) events.push({ type: 'assistant', text: formatBasketSummary(lang, cart.cart, 'contents') });
         else if (unavailableOrder) events.push({ type: 'assistant', text: t(
           'I could not find that order for your account.',
           'Ye order aapke account mein nahi mila.',
           'यह ऑर्डर आपके खाते में नहीं मिला।'
         ) });
-        else clarify(t(
+        else if (isSafeModelProse(output.text, { hadCartWrite: false, hadOrderWrite: false, hadOrderCancel: false })) {
+          if (output.type === 'clarify') clarify(output.text);
+          else {
+            events.push({ type: 'assistant', text: output.text });
+            changes.clarification = null;
+          }
+        } else clarify(t(
           foodPreferenceQuestion,
           'Kaunsi dish ya cuisine khane ka mann hai?',
           'आप कौन सी डिश या व्यंजन खाना चाहते हैं?'
@@ -932,40 +1376,69 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       }
       if (step === 4) break;
       if (output.type === 'action' || !isReadTool(output.name)) {
+        diag.safe_rejection = 'ACTION_REQUIRES_USER';
         events.push(problem('ACTION_REQUIRES_USER', 'The proposed action requires explicit user authorization.'));
         return;
       }
       const name = output.name;
       try {
         const parsed = mcpTools[name].input.parse(output.args);
-        const key = JSON.stringify([name, parsed]);
-        if (seen.has(key)) {
-          show();
-          events.push(problem('TOOL_LOOP', 'A repeated lookup was stopped.'));
-          return;
-        }
-        seen.add(key);
         let data;
+        let effectiveKey: string;
         switch (name) {
           case 'search_restaurants': {
-            const { page, limit, ...args } = mcpTools[name].input.parse(output.args);
+            const { page, limit, ...args } = mcpTools.search_restaurants.input.parse(output.args);
             const effective = discovery(args);
-            data = await call(name, { ...effective, page: category ? 1 : page, limit: category ? 20 : limit });
+            const finalArgs = { ...effective, page: category ? 1 : page, limit: category ? 20 : limit };
+            effectiveKey = canonicalToolKey(name, finalArgs);
+            if (seen.has(effectiveKey)) {
+              show();
+              diag.safe_rejection = 'TOOL_LOOP';
+              events.push(problem('TOOL_LOOP', 'A repeated lookup was stopped.'));
+              return;
+            }
+            seen.add(effectiveKey);
+            data = await call(name, finalArgs);
             break;
           }
           case 'get_menu': {
-            const { restaurant_id, ...args } = mcpTools[name].input.parse(output.args);
-            data = await call(name, { ...discovery(args), restaurant_id });
+            const { restaurant_id, ...args } = mcpTools.get_menu.input.parse(output.args);
+            const finalArgs = { ...discovery(args), restaurant_id };
+            effectiveKey = canonicalToolKey(name, finalArgs);
+            if (seen.has(effectiveKey)) {
+              show();
+              diag.safe_rejection = 'TOOL_LOOP';
+              events.push(problem('TOOL_LOOP', 'A repeated lookup was stopped.'));
+              return;
+            }
+            seen.add(effectiveKey);
+            data = await call(name, finalArgs);
             break;
           }
           case 'view_cart': {
-            data = await call(name, mcpTools[name].input.parse(output.args));
+            effectiveKey = canonicalToolKey(name, parsed);
+            if (seen.has(effectiveKey)) {
+              show();
+              diag.safe_rejection = 'TOOL_LOOP';
+              events.push(problem('TOOL_LOOP', 'A repeated lookup was stopped.'));
+              return;
+            }
+            seen.add(effectiveKey);
+            data = await call(name, parsed as McpInput<'view_cart'>);
             changes.cart = safeCart(data);
             events.push({ type: 'cart', cart: data });
             break;
           }
           case 'track_order': {
-            data = await call(name, mcpTools[name].input.parse(output.args));
+            effectiveKey = canonicalToolKey(name, parsed);
+            if (seen.has(effectiveKey)) {
+              show();
+              diag.safe_rejection = 'TOOL_LOOP';
+              events.push(problem('TOOL_LOOP', 'A repeated lookup was stopped.'));
+              return;
+            }
+            seen.add(effectiveKey);
+            data = await call(name, parsed as McpInput<'track_order'>);
             events.push({ type: 'order', order: data });
             break;
           }
@@ -1045,14 +1518,20 @@ async function editCart(action: Exclude<ProposedAction, { type: 'cancel' }>, cal
   const quantity = args.quantity + (action.type === 'add' ? prior?.quantity ?? 0 : 0);
   const lines = [...cart.items.filter(line => line !== prior), { dish, quantity }];
   const conflict = policy.check(lines);
-  if (conflict) throw new ToolRejection(conflict, undefined, lines.reduce((sum, line) => sum + line.dish.price * line.quantity, 0));
+  if (conflict) {
+    const prospective = lines.reduce((sum, line) => sum + line.dish.price * line.quantity, 0);
+    const detail = conflict === 'BUDGET_EXCEEDED' && policy.rules.ceiling !== undefined
+      ? `That would bring the cart to ₹${prospective} (${quantity} × ₹${dish.price}), which exceeds your ₹${policy.rules.ceiling} budget limit. I left your basket unchanged.`
+      : undefined;
+    throw new ToolRejection(conflict, undefined, prospective, detail);
+  }
   return action.type === 'add'
     ? call('add_to_cart', { ...action.args, budget: policy.budgetOverride }, guard)
     : call('edit_cart', action.args, guard);
 }
 
 async function invokeProvider(step: GenieProvider['step'], input: ProviderInput, publish: (event: GenieEvent) => void,
-  turn: ExecutionBudget, reportsRequests?: true, evaluationPacing?: true) {
+  turn: ExecutionBudget, diag: TurnDiagnostics, reportsRequests?: true, evaluationPacing?: true) {
   const started = performance.now();
   const budget = executionBudget(providerTimeoutMs);
   const deadline = () => Math.min(budget.deadline(), turn.deadline());
@@ -1071,8 +1550,11 @@ async function invokeProvider(step: GenieProvider['step'], input: ProviderInput,
     if (budget.signal.aborted) throw new ProviderFailure('PROVIDER_TIMEOUT');
     throw error instanceof ProviderFailure ? error : new ProviderFailure('PROVIDER_INVALID_RESPONSE');
   } finally {
+    const elapsed = Math.round(performance.now() - started);
+    diag.provider_requests += requests;
+    diag.provider_latency_ms += elapsed;
     budget.close();
-    publish({ type: 'usage', requests, duration_ms: Math.round(performance.now() - started),
+    publish({ type: 'usage', requests, duration_ms: elapsed,
       ...(usage?.input_tokens !== undefined ? { input_tokens: usage.input_tokens } : {}),
       ...(usage?.output_tokens !== undefined ? { output_tokens: usage.output_tokens } : {}) });
   }
@@ -1131,7 +1613,10 @@ function groundDiscovery(result: DiscoveryResult, events: Receipt, target?: stri
       });
     })
     : priceFiltered;
-  const eligible = category ? ingFiltered.filter(dish => matchesFoodCategory(category, dish.name)) : ingFiltered;
+  const categoryFiltered = category ? ingFiltered.filter(dish => matchesFoodCategory(category, dish.name)) : ingFiltered;
+  // For meal/filling requests, prioritize meal dishes over desserts and snacks when eligible meals exist.
+  // Never substitute non-desserts when the user explicitly asked for desserts.
+  const eligible = category === 'meal' && categoryFiltered.length === 0 ? ingFiltered : categoryFiltered;
   function top(candidates: typeof dishes) {
     const seen = new Set<string>();
     return (category ? candidates.filter(dish => {
