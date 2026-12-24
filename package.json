@@ -16,7 +16,7 @@
     "start": "node --env-file-if-exists=.env.local dist/server/index.js",
     "typecheck": "tsc --noEmit",
     "typecheck:web": "npm --prefix web run typecheck",
-    "test": "node --test tests/policy.test.ts tests/http.test.ts tests/frontend-serving.test.ts tests/commerce.test.ts tests/checkout.test.ts tests/genie-language.test.ts tests/genie-hinglish.test.ts tests/genie-provider.test.ts tests/genie-preferences.test.ts tests/order-events.test.ts tests/voice-speech.test.ts tests/group.test.ts tests/group-frontend.test.ts tests/context.test.ts",
+    "test": "node --test tests/policy.test.ts tests/http.test.ts tests/frontend-serving.test.ts tests/commerce.test.ts tests/checkout.test.ts tests/genie-language.test.ts tests/genie-hinglish.test.ts tests/genie-intent.test.ts tests/genie-provider.test.ts tests/genie-preferences.test.ts tests/order-events.test.ts tests/voice-speech.test.ts tests/group.test.ts tests/group-frontend.test.ts tests/context.test.ts",
     "test:context": "node --env-file-if-exists=.env.local --test tests/context.integration.ts",
     "test:group": "node --env-file-if-exists=.env.local --test tests/group.integration.ts",
     "test:group-basket": "node --env-file-if-exists=.env.local --test tests/group-basket.integration.ts",

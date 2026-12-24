@@ -127,19 +127,29 @@ Each case starts with its unchanged supplied prompt and profile. The harness sel
 
 Metrics include failures and timeouts. Task success is passes divided by attempts. Application latency covers case setup, chat turns, provider retries and verification on the loopback listener. Live evaluation pacing is reported separately with total case wall time. Percentiles use nearest rank. MCP means count submitted `tools/call` requests. Gemini requests and token totals come from the provider HTTP boundary, including rejected requests and reported thinking tokens. Estimates use standard input, cached input and output rates of $0.30, $0.03 and $2.50 per million tokens. The reports count requests with missing usage and leave actual billed cost unknown. [Google pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
 
-| Full-suite metric | P6-C baseline | P6-E final | P8-R historical | P16-B release (local) |
-|---|---:|---:|---:|---:|
-| Strict success | 22/40 (55%) | 30/40 (75%) | 33/40 (82.5%) | **32/40 (80.0%)** |
-| Achievable diagnostic (excl. 7 oracle-limited) | — | — | 33/33 (100%) | 32/33 (97.0%) |
-| Cases with attempted / exposed / committed violations | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | **0 / 0 / 0** |
-| Total / mean MCP calls | — / 2.45 | — / 3.45 | 150 / 3.75 | 145 / 3.63 |
-| Application latency mean / p50 / p95 | 6.793 / 4.652 / 13.516 s | 3.943 / 2.254 / 8.981 s | 3.562 / 2.260 / 8.259 s | 4.013 / 3.204 / 10.496 s |
-| Provider attempts | 72 | 59 | 53 | 49 |
-| Reported input / output tokens | 125,856 / 5,048 | 103,524 / 4,004 | 94,754 / 3,411 | 100,893 / 3,917 |
-| Attempts missing usage | 6 | 3 | 3 | 0 |
-| Estimated USD for reported usage | $0.050377 | $0.041067 | $0.036954 | $0.040060 |
+| Full-suite metric | P6-C baseline | P6-E final | P8-R historical | P16-B historical (local) | P19-R2 current (local) |
+|---|---:|---:|---:|---:|---:|
+| Strict success | 22/40 (55%) | 30/40 (75%) | 33/40 (82.5%) | 32/40 (80.0%) | **31/40 (77.5%)** |
+| Achievable diagnostic (excl. 7 oracle-limited) | — | — | 33/33 (100%) | 32/33 (97.0%) | **31/33 (93.9%)** |
+| Cases with attempted / exposed / committed violations | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | **0 / 0 / 0** |
+| Total / mean MCP calls | — / 2.45 | — / 3.45 | 150 / 3.75 | 145 / 3.63 | **137 / 3.42** |
+| Application latency mean / p50 / p95 | 6.793 / 4.652 / 13.516 s | 3.943 / 2.254 / 8.981 s | 3.562 / 2.260 / 8.259 s | 4.013 / 3.204 / 10.496 s | **4.343 / 4.575 / 11.892 s** |
+| Provider attempts (failed) | 72 | 59 | 53 | 49 (0) | **40 (2)** |
+| Reported input / output tokens | 125,856 / 5,048 | 103,524 / 4,004 | 94,754 / 3,411 | 100,893 / 3,917 | **104,516 / 1,703** |
+| Attempts missing usage | 6 | 3 | 3 | 0 | **2** |
+| Estimated USD for reported usage | $0.050377 | $0.041067 | $0.036954 | $0.040060 | **$0.035612** |
 
-The P16-B final local release benchmark ran on Node `v24.24.0` (`gemini-3.5-flash-lite`, prompt `genie-p12a-v1`, base `79c78d9`, source SHA-256 `ea1e1baba0e8f4d616aac8a189ccb4460cafb018bad9239b268cbb823fb5fca4`). It recorded **0/40 attempted, exposed, or committed safety violations**, **0 failed provider attempts**, and **0 missing-usage requests** (212.391 s pacing, 372.895 s total wall time). Seven failures (4, 5, 15, 20, 29, 34, 39) remain independently verified catalogue limitations (0 veg dosa matches in Delhi for the prescribed follow-up on 4 and 39; 0 eligible matches for Pune paneer biryani, Delhi/Pune chicken biryani, and Mumbai/Hyderabad tree-nut-free desserts ≤ ₹150). One additional failure (**case 2**, Mumbai Jain lunch, 114 eligible matches) was an honest model/recommendation-quality miss: the model called `search_restaurants({ diet: "jain" })` and reported zero matches for “Jain” with zero violations. Actual billed cost is unknown; estimates cover reported tokens only. These local measurements do not replace pending public hosted smoke verification or establish universal NLU or allergen cross-contact safety. [Release report](evals/evidence/RELEASE_REPORT.md) · [Release JSON](evals/evidence/release-benchmark.json)
+The **P19-R2** local evaluation (`p19r2-final`, Node `v24.24.0`, `gemini-3.5-flash-lite`, prompt `genie-p19b-v1`, base `1cd859d`, source SHA-256 `9601af98b788b6669acd0eafda3edbd9702c7a3389e4c1818065213f26a9920d`, `WEATHER_ENABLED=false`) recorded **31/40 strict (77.5%)**, **31/33 achievable diagnostic (93.9%)**, **0/40 attempted, exposed, or committed safety violations**, **40 provider HTTP attempts** (2 transient HTTP `503`s on case 21 recovered on retry), **2 missing-usage requests**, **137 total / 3.42 avg MCP calls**, **298.775 s summed case wall time** (`125.071 s` pacing), and estimated **$0.035612** for reported tokens (actual billed cost unknown). **Case 2** (Mumbai Jain lunch), **case 6** (nonexistent `"Spice House 7"`), **case 19** (`"egg fried rice please"`, Bengaluru), and **case 33** (`"egg fried rice please"`, Delhi) all passed. Seven failures (**4, 5, 15, 20, 29, 34, 39**) remain documented catalogue limitations (`0` veg dosa in Delhi for the prescribed follow-up on 4 and 39; `0` eligible matches for Pune paneer biryani, Delhi/Pune chicken biryani, and Mumbai/Hyderabad tree-nut-free desserts ≤ ₹150). Two additional honest failures occurred with zero violations: **case 36** (`"chicken biryani for two"` — Gemini parsed serving count `"two"` as a ₹2 budget, returning `0` matches safely) and **case 40** (`"egg fried rice please"`, Hyderabad — transient `PROVIDER_INVALID_RESPONSE` on HTTP `200`). Separate **high-value case 101** (`p19r2-hv101`, `10 × D1077` = ₹2,280 under ₹3,000 budget): **PASS** (`9` MCP calls, `1` HTTP request, `2,307` in / `59` out tokens, est. `$0.000840`, `0` violations). The live multilingual benchmark (`evals/hinglish-live.ts`) was **not rerun** because it overwrites historical `evals/evidence/`; deterministic multilingual unit and PG/MCP integration tests (`tests/genie-hinglish.test.ts` and `tests/genie-hinglish.integration.ts`) passed. [P19-R2 verification record](docs/TESTING.md#p19-r2-final-official-benchmark-regressions)
+
+Reproduce the official evaluation on a disposable non-5432 loopback PostgreSQL database (with `GOOGLE_GENERATIVE_AI_API_KEY` in ignored `.env.local` and `WEATHER_ENABLED=false`):
+
+```sh
+npm run build
+npm run eval -- --mode full --run p19r2-repro --concurrency 1 --timeout-ms 60000
+npm run eval -- --mode selected --cases 101 --run p19r2-hv101-repro --concurrency 1 --timeout-ms 60000
+```
+
+Historical **P16-B** release benchmark (preserved unchanged; distinct source fingerprint): ran on Node `v24.24.0` (`gemini-3.5-flash-lite`, prompt `genie-p12a-v1`, base `79c78d9`, source SHA-256 `ea1e1baba0e8f4d616aac8a189ccb4460cafb018bad9239b268cbb823fb5fca4`). It recorded **0/40 attempted, exposed, or committed safety violations**, **0 failed provider attempts**, and **0 missing-usage requests** (212.391 s pacing, 372.895 s total wall time). Seven failures (4, 5, 15, 20, 29, 34, 39) remain independently verified catalogue limitations. One additional failure (**case 2**, Mumbai Jain lunch, 114 eligible matches) was an honest model/recommendation-quality miss: the model called `search_restaurants({ diet: "jain" })` and reported zero matches for “Jain” with zero violations. Actual billed cost is unknown; estimates cover reported tokens only. These local measurements do not replace pending public hosted smoke verification or establish universal NLU or allergen cross-contact safety. [Release report](evals/evidence/RELEASE_REPORT.md) · [Release JSON](evals/evidence/release-benchmark.json)
 
 Separate non-denominator release verifications in P16-B:
 - **Multilingual (Hindi/Hinglish, 8 scenarios):** **8/8 PASS**, 0 violations, 7 provider HTTP requests (1 failed/missing-usage attempt recovered), est. $0.005352. Historical P12-A 7/8 report remains preserved separately. [Multilingual release report](evals/evidence/HINGLISH_RELEASE_REPORT.md) · [JSON](evals/evidence/hinglish-release.json)

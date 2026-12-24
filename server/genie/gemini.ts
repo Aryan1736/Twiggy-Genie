@@ -3,12 +3,14 @@ import { APICallError, generateText, jsonSchema, tool, type ModelMessage } from 
 import { z } from 'zod';
 import { proposedAction } from '../../shared/genie.ts';
 import { geminiError, retryGemini, type RequestGate } from './gemini-retry.ts';
+import { semanticIntentSchema } from './intent.ts';
 import { ProviderFailure, type GenieProvider, type ProviderInput } from './provider.ts';
 import { genieInstructions, geniePromptVersion } from './prompt.ts';
 
 export const defaultGeminiModel = 'gemini-3.5-flash-lite';
 export const providerTimeoutMs = 20_000;
 const proposalName = 'propose_cart_action';
+const intentToolName = 'interpret_intent';
 const proposalInput = z.strictObject({ action_json: z.string().min(1).max(800) });
 
 export function createGeminiProvider(apiKey: string, modelId = defaultGeminiModel, transportFetch?: typeof fetch,
@@ -38,17 +40,24 @@ export function createGeminiProvider(apiKey: string, modelId = defaultGeminiMode
           }] });
           pending = undefined;
         }
-        const tools = {
-          ...Object.fromEntries(input.tools.map(({ name, description, inputSchema }) => [
-            name, tool({ description, inputSchema: jsonSchema(inputSchema) })
-          ])),
-          ...(input.action_candidate ? {
-            [proposalName]: tool({
-              description: 'Propose the exact host-provided cart or cancellation action. Provide its JSON object encoded as a string.',
-              inputSchema: proposalInput
-            })
-          } : {})
-        };
+        const readToolMap = Object.fromEntries(input.tools.map(({ name, description, inputSchema }) => [
+          name, tool({ description, inputSchema: jsonSchema(inputSchema) })
+        ]));
+        const tools = input.action_candidate
+          ? {
+              ...readToolMap,
+              [proposalName]: tool({
+                description: 'Propose the exact host-provided cart or cancellation action. Provide its JSON object encoded as a string.',
+                inputSchema: proposalInput
+              })
+            }
+          : {
+              ...readToolMap,
+              [intentToolName]: tool({
+                description: 'Return a structured, untrusted interpretation of the user request (broad discovery, comparison, recommendation selection, cart modification/replacement, allergy bypass refusal, or clarification). The host validates and authorizes independently.',
+                inputSchema: semanticIntentSchema
+              })
+            };
         const result = await generateText({
           model: google(modelId), maxRetries: 0, maxOutputTokens: 768,
           abortSignal: signal,
@@ -56,14 +65,19 @@ export function createGeminiProvider(apiKey: string, modelId = defaultGeminiMode
           messages: [
             { role: 'user', content: `Host context (${geniePromptVersion}): ${JSON.stringify({
               saved: input.saved, task: input.shopping, pending_checkout: input.checkout_pending,
-              clarification: input.clarification, action_candidate: input.action_candidate,
+              clarification: input.clarification,
+              ...(input.recommendations?.length ? { recommendations: input.recommendations } : {}),
+              ...(input.cart_summary ? { cart_summary: input.cart_summary } : {}),
+              ...(input.recent_edited_item ? { recent_edited_item: input.recent_edited_item } : {}),
+              ...(input.recommended_option ? { recommended_option: input.recommended_option } : {}),
+              action_candidate: input.action_candidate,
               instruction: 'Use the conversation below as the user dialogue.'
             })}` },
             ...input.messages.map(({ role, text }) => ({ role, content: text })),
             ...exchange
           ],
           tools,
-          toolChoice: input.action_candidate ? { type: 'tool', toolName: proposalName } : 'auto',
+          toolChoice: input.action_candidate ? { type: 'tool', toolName: proposalName as keyof typeof tools } : 'auto',
           providerOptions: { google: { thinkingConfig: { thinkingLevel: 'minimal', includeThoughts: false } } }
         });
         const usage = { input_tokens: result.usage.inputTokens, output_tokens: result.usage.outputTokens };
@@ -78,6 +92,9 @@ export function createGeminiProvider(apiKey: string, modelId = defaultGeminiMode
         if (call.toolName === proposalName) {
           const { action_json } = proposalInput.parse(call.input);
           return { ...metrics, output: { type: 'action', proposal: proposedAction.parse(JSON.parse(action_json)) } };
+        }
+        if (call.toolName === intentToolName) {
+          return { ...metrics, output: { type: 'intent', intent: semanticIntentSchema.parse(call.input) } };
         }
         if (!Object.hasOwn(tools, call.toolName)) throw new ProviderFailure('PROVIDER_INVALID_RESPONSE');
         // Echo the SDK's opaque tool-call signature on the next request. Reasoning and raw responses stay out of history.

@@ -28,9 +28,9 @@ const usage = z.object({ promptTokenCount: count.optional(), candidatesTokenCoun
 
 export function observeProvider(requests: ProviderRequest[], send: typeof fetch = fetch, markAttempt?: () => void): typeof fetch {
   return async (input, init) => {
-    markAttempt?.();
     const request: ProviderRequest = { started_at: new Date().toISOString() };
     requests.push(request);
+    markAttempt?.();
     let response: Response;
     try { response = await send(input, init); }
     catch (error) {
