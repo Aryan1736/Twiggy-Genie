@@ -143,6 +143,14 @@ export function createApp(db: PrismaClient, config: Config, log = console.info, 
     next();
   }
 
+  app.get('/live', (_req, res) => {
+    if (draining) {
+      res.status(503).json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'Service unavailable.' } });
+      return;
+    }
+    res.json({ status: 'ok' });
+  });
+
   app.get('/health', async (_req, res) => {
     try {
       if (!draining) {
