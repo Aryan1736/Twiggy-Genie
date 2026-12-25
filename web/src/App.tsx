@@ -1410,9 +1410,9 @@ export function App() {
             </div>
           )}
 
-          {pendingSubmission && (
+          {pendingSubmission && !sending && (
             <div className="inline-banner inline-banner--warn" style={{ flexShrink: 0, flexWrap: 'wrap' }}>
-              <span role="status">{sending ? 'Waiting for the current message…' : canRetryPending
+              <span role="status">{canRetryPending
                 ? 'The server has no receipt for this message. You can retry the original request.'
                 : 'A message is awaiting a receipt. Check it before sending another.'}</span>
               <Button variant="haldi" size="sm" disabled={sending} onClick={() => void checkPending(pendingSubmission)}>

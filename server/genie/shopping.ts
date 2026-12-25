@@ -18,10 +18,10 @@ export function shoppingPolicy(saved: SavedConstraints, task: ShoppingConstraint
     allergens: exclude_allergens,
     max_dish_price: maxDishPrice,
     ceiling: shoppingBudget,
-    ...(task.max_eta_minutes !== undefined ? { max_eta_minutes: task.max_eta_minutes } : {}),
   };
   return {
     budgetOverride: task.shopping_budget,
+    maxEtaMinutes: task.max_eta_minutes,
     rules,
     filters: { diet: effectiveDiet, exclude_allergens, max_price: maxDishPrice },
     discover(query: MenuQuery) {

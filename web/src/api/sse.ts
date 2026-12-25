@@ -129,7 +129,7 @@ export async function streamGenieMessage(
       }
     }
   } finally {
-    void reader.cancel().catch(() => {});
+    if (!receivedDone) void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 

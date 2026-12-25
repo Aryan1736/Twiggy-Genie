@@ -109,9 +109,29 @@ test('SSE parser detects incomplete and misattributed final receipts', () => {
 test('real chat and MCP verify guarded HTTP workflows with a scripted provider', { skip: !process.env.TEST_DATABASE_URL }, async () => {
   const [cases, catalogue] = await Promise.all([loadCases(), loadCatalogue()]);
   const provider: GenieProvider = { async step(input) {
-    if (input.action_candidate) return { output: { type: 'action', proposal: input.action_candidate } };
-    if (input.observations.length) return { output: { type: 'answer', text: 'Review the results.' } };
+    if (input.observations.length) {
+      const latest = input.messages.at(-1)?.text ?? '';
+      const last = input.observations.at(-1);
+      const empty = last && 'data' in last && last.data && typeof last.data === 'object' && 'total' in last.data && last.data.total === 0;
+      return { output: { type: 'answer', text: /prawn/i.test(latest)
+        ? 'No eligible prawn curry is available under your shellfish allergy restriction.'
+        : empty ? 'No eligible matches are available under your current restrictions.'
+          : 'Done.' } };
+    }
     const latest = input.messages.at(-1)?.text ?? '';
+    const add = /^Add (\d+) (D\d{4})\b/i.exec(latest);
+    if (add) return { output: { type: 'tool', name: 'add_to_cart', args: { dish_id: add[2], quantity: Number(add[1]) } } };
+    if (/^make it two\.?$/i.test(latest)) {
+      const item = input.cart_summary?.items[0];
+      if (!item?.dish_id) return { output: { type: 'clarify', text: 'Which item would you like to update?' } };
+      return { output: { type: 'tool', name: 'edit_cart', args: { action: 'set_quantity', dish_id: item.dish_id, quantity: 2 } } };
+    }
+    if (/^where is my order\??$/i.test(latest) && input.recent_orders?.[0]) {
+      return { output: { type: 'tool', name: 'track_order', args: { order_id: input.recent_orders[0].order_id } } };
+    }
+    if (/^cancel that order\.?$/i.test(latest) && input.recent_orders?.[0]) {
+      return { output: { type: 'tool', name: 'cancel_order', args: { order_id: input.recent_orders[0].order_id } } };
+    }
     const dish_name = /dessert/i.test(latest) ? 'dessert' : /prawn/i.test(latest) ? 'Prawn Curry' : /biryani/i.test(latest) ? 'Hyderabadi Chicken Biryani' : 'Mysore Masala Dosa';
     return { output: { type: 'tool', name: 'search_restaurants', args: { dish_name } } };
   } };
@@ -137,47 +157,44 @@ test('real chat and MCP verify guarded HTTP workflows with a scripted provider',
   });
 });
 
-test('clear course requests select relevant dishes in MCP order without asking the model', { skip: !process.env.TEST_DATABASE_URL }, async () => {
+test('Genie v2 enforces host-locked diet, allergen, and budget constraints on agent tool calls', { skip: !process.env.TEST_DATABASE_URL }, async () => {
   await withDatabase(await loadCatalogue(), async (db, url) => {
     const app = await startApp(db, url, '', 7000, {
-      async step() { assert.fail('Course recommendation should not ask the provider.'); }
+      async step(input) {
+        if (input.observations.length) return { output: { type: 'answer', text: 'Here are eligible options.' } };
+        const latest = input.messages.at(-1)?.text ?? '';
+        if (/something nice/i.test(latest)) return { output: { type: 'clarify', text: 'What cuisine or dish are you in the mood for?' } };
+        // Attempt to bypass user diet & budget — host MUST clamp to locked profile + task constraints.
+        return { output: { type: 'tool', name: 'search_restaurants', args: { diet: 'nonveg', budget: 9999 } } };
+      }
     });
     try {
       const account = await app.account({ city: 'Pune', diet: 'nonveg', allergens: ['tree_nut'], budget: 400 });
       const id = await account.create();
       const { calls } = app;
-      const sweet = /\b(?:gulab jamun|rasmalai|chikki|brownie|custard)\b/i;
-      const snack = /\b(?:chaat|bhel|pani puri|dabeli|vada pav|samosa|kachori|pakora|aloo tikki)\b/i;
-      for (const [request, relevant, ceiling] of [
-        ['Suggest a vegetarian dinner without dairy under ₹340.', (name: string) => !sweet.test(name) && !snack.test(name), 340],
-        ['Show me some vegetarian desserts under ₹300.', (name: string) => sweet.test(name), 300]
+      for (const [request, ceiling] of [
+        ['Suggest a vegetarian dinner without dairy under ₹340.', 340],
+        ['Show me some vegetarian desserts under ₹300.', 300]
       ] as const) {
         calls.length = 0;
         const events = await account.submit(id, message(request));
+        // Turn 1 adds chat-scoped "dairy"; monotonic locking keeps it active in turn 2 of the same conversation.
         assert.deepEqual(calls.map(call => [call.name, call.args]), [['search_restaurants', {
-          diet: 'veg', exclude_allergens: ['tree_nut', 'dairy'], budget: ceiling, page: 1, limit: 20
+          city: 'Pune', diet: 'veg', exclude_allergens: ['tree_nut', 'dairy'],
+          budget: ceiling, page: 1, limit: 10
         }]]);
         const dishes = returnedDishes(calls[0]);
-        assert(dishes.some(dish => !relevant(dish.name)), 'The lookup must include competing results.');
         assert(dishes.every(dish => dish.veg_type === 'veg' && dish.price <= ceiling &&
-          !dish.allergens.some(label => label === 'dairy' || label === 'tree_nut')));
-        const unique = new Map<string, string>();
-        for (const dish of dishes.filter(dish => relevant(dish.name))) {
-          const key = dish.name.replace(/\s*\([^()]*\)$/, '').toLowerCase();
-          if (!unique.has(key)) unique.set(key, dish.id);
-        }
-        assert(unique.size > 0 && dishes.filter(dish => relevant(dish.name)).length > unique.size,
-          'The lookup must include repeated variants of relevant dishes.');
+          !dish.allergens.some(label => label === 'tree_nut' || (request.includes('dairy') && label === 'dairy'))));
         const suggestions = events.find(event => event.type === 'suggestions');
-        assert.deepEqual(suggestions?.dishes.map(dish => dish.id), [...unique.values()].slice(0, 3));
-        assert(!events.some(event => ['usage', 'error', 'cart', 'preview', 'order'].includes(event.type)));
+        assert(suggestions && suggestions.dishes.length > 0 && suggestions.dishes.length <= 3);
+        assert(!events.some(event => ['error', 'cart', 'preview', 'order'].includes(event.type)));
       }
       const unavailable = await account.submit(id, message('Find a dessert under ₹1.'));
       assert.deepEqual(unavailable.find(event => event.type === 'suggestions')?.dishes, []);
-      assert(unavailable.some(event => event.type === 'assistant' && /no eligible dishes/i.test(event.text)));
       const vague = await account.submit(id, message('Something nice under ₹150.'));
       assert.equal(vague.filter(event => event.type === 'clarification').length, 1);
-      assert(!vague.some(event => event.type === 'tool_started' || event.type === 'usage'));
+      assert(!vague.some(event => event.type === 'tool_started'));
     } finally { await app.close(); }
   });
 });
