@@ -203,7 +203,7 @@ export function restrictionBypassRequest(
 const TRAILING_SPENDING_CLAUSE = uRegex(
   `(?:,?\\s*(?:but|while|and|par|lekin|aur|पर|लेकिन|और)\\s+|,\\s+)` +
   `(?:keep(?:ing)?|stay(?:ing)?|make sure|ensure)?\\s*` +
-  `(?:(?:the |my )?(?:whole |entire )?(?:total|order|cart|bill)(?:\\s+(?:is|stays|remains))?\\s+(?:under|below|within|at most|less than)\\s+(?:inr\\s*|₹\\s*|rs\\.?\\s*)?\\d+(?:\\s*(?:rupees?|rupaye|rs\\.?|inr))?` +
+  `(?:(?:the |my |our )?(?:whole |entire )?(?:order total|cart total|basket total|total|order|cart|basket|bill|budget)(?:\\s+(?:is|stays|remains))?\\s+(?:under|below|within|at most|less than|no more than|up to)\\s+(?:inr\\s*|₹\\s*|rs\\.?\\s*)?\\d+(?:\\s*(?:rupees?|rupaye|rs\\.?|inr))?` +
   `|(?:don['’]?t|do not)\\s+(?:go over|exceed|spend more than)\\s+(?:inr\\s*|₹\\s*|rs\\.?\\s*)?\\d+(?:\\s*(?:rupees?|rupaye|rs\\.?|inr))?` +
   `|(?:total|कुल)\\s+(?:inr\\s*|₹\\s*|rs\\.?\\s*)?\\d+(?:\\s*(?:rupees?|rupaye|rs\\.?|inr|रुपये|रुपए))?\\s+(?:ke andar|se kam|के अंदर|से कम)(?:\\s+rakhna|\\s+रखना)?)` +
   `[.!।]?$`
@@ -431,12 +431,18 @@ const DIET_RANK: readonly ('jain' | 'veg' | 'eggetarian' | 'nonveg')[] = ['jain'
  * - Total/dish/discovery spending caps can only narrow (never raise or clear).
  * - Never modifies the saved account profile.
  */
+const MONEY_OR_SPEND_CUE_RE = uRegex(
+  `(?:₹|rs\\.?\\s*\\d|inr\\s*\\d|\\d\\s*(?:rupees?|rupaye|bucks|रुपये|रुपए)|${UB_START}(?:budget|spend(?:ing)?|under|below|within|at most|max(?:imum)?|limit|cap|cost|price|afford|only (?:got|have)|बजट|खर्च|अंदर|कम)${UB_END})`
+);
+
 export function mergeSemanticConstraints(
   current: ShoppingConstraints,
-  proposed: SemanticConstraints | undefined
+  proposed: SemanticConstraints | undefined,
+  userText?: string
 ): ShoppingConstraints {
   if (!proposed) return current;
   const next: ShoppingConstraints = { ...current };
+  const allowProposedBudget = userText === undefined || MONEY_OR_SPEND_CUE_RE.test(normalizeDigits(userText.normalize('NFKC')));
   if (proposed.diet) {
     const currentIdx = DIET_RANK.indexOf(current.diet ?? 'nonveg');
     const proposedIdx = DIET_RANK.indexOf(proposed.diet);
@@ -458,22 +464,22 @@ export function mergeSemanticConstraints(
   if (mergedAllergens.size > 0) next.allergens = [...mergedAllergens];
   if (hasUnverified) next.unverified_allergy = true;
 
-  if (proposed.total_limit !== undefined) {
+  if (allowProposedBudget && proposed.total_limit !== undefined) {
     next.total_limit = current.total_limit !== undefined
       ? Math.min(current.total_limit, proposed.total_limit)
       : proposed.total_limit;
   }
-  if (proposed.max_dish_price !== undefined) {
+  if (allowProposedBudget && proposed.max_dish_price !== undefined) {
     next.max_dish_price = current.max_dish_price !== undefined
       ? Math.min(current.max_dish_price, proposed.max_dish_price)
       : proposed.max_dish_price;
   }
-  if (proposed.discovery_budget !== undefined) {
+  if (allowProposedBudget && proposed.discovery_budget !== undefined) {
     next.discovery_budget = current.discovery_budget !== undefined
       ? Math.min(current.discovery_budget, proposed.discovery_budget)
       : proposed.discovery_budget;
   }
-  if (proposed.max_eta_minutes !== undefined) {
+  if (proposed.max_eta_minutes !== undefined && proposed.max_eta_minutes > 0) {
     next.max_eta_minutes = current.max_eta_minutes !== undefined
       ? Math.min(current.max_eta_minutes, proposed.max_eta_minutes)
       : proposed.max_eta_minutes;

@@ -361,4 +361,24 @@ test('P19-B: unparsed constraint signals, monotonic merge, grounding, hypothetic
   ]) {
     assert.equal(requestedDish(notNamed), undefined, `Expected undefined for: ${notNamed}`);
   }
+
+  // P22 Bug E (Case 36): serving count "for two" must NOT allow hallucinated budget: 2
+  const noMoneyMerge = mergeSemanticConstraints(
+    {},
+    { discovery_budget: 2, total_limit: 2, max_dish_price: 2 },
+    'chicken biryani for two'
+  );
+  assert.equal(noMoneyMerge.discovery_budget, undefined);
+  assert.equal(noMoneyMerge.total_limit, undefined);
+  assert.equal(noMoneyMerge.max_dish_price, undefined);
+  const withMoneyMerge = mergeSemanticConstraints(
+    {},
+    { total_limit: 500 },
+    'make it two, keep my total under ₹500'
+  );
+  assert.equal(withMoneyMerge.total_limit, 500);
+
+  // P22: ignore model-default zero max_eta_minutes so omitted ETA never zeroes out search results
+  const zeroEtaMerge = mergeSemanticConstraints({}, { max_eta_minutes: 0 }, 'chicken biryani for two');
+  assert.equal(zeroEtaMerge.max_eta_minutes, undefined);
 });
