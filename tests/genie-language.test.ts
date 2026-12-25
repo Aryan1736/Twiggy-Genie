@@ -156,3 +156,76 @@ test('categoryTerm ignores standalone diet labels on course lookups while preser
   assert.equal(categoryTerm('meal', 'jain paneer'), 'jain paneer');
   assert.equal(categoryTerm(undefined, 'Jain'), 'Jain');
 });
+
+test('P22 Bug A: compound cart mutations with explicit spending caps enforce total_limit', () => {
+  const compoundCases = [
+    ['Make it two, but keep my total under ₹500.', 500, { kind: 'set', name: undefined, count: 2 }],
+    ['Add 2 more and keep my basket under Rs 600.', 600, { kind: 'increment', name: undefined, count: 2 }],
+    ['Set it to 3, but do not exceed ₹700.', 700, { kind: 'set', name: undefined, count: 3 }],
+    ['Make it 2, keeping the order total within INR 500.', 500, { kind: 'set', name: undefined, count: 2 }],
+    ['Make it 2, keep my budget under ₹500.', 500, { kind: 'set', name: undefined, count: 2 }],
+  ] as const;
+  for (const [text, expectedLimit, expectedIntent] of compoundCases) {
+    const parsed = shoppingFromText(text, {});
+    assert.equal(parsed.total_limit, expectedLimit, `total_limit for: ${text}`);
+    assert.equal(parsed.discovery_budget, undefined, `must not demote to discovery_budget for: ${text}`);
+    assert.deepEqual(mutationIntent(text), expectedIntent, `mutationIntent for: ${text}`);
+  }
+  assert.equal(shoppingFromText('Make it two, keep my total under ₹400.', { total_limit: 500 }).total_limit, 400);
+  assert.equal(shoppingFromText('Make it two, keep my total under ₹800.', { total_limit: 500 }).total_limit, 500);
+});
+
+test('P22 Bug B: compound allergy declarations do not poison unverified_allergy', () => {
+  const validCases = [
+    ["I'm vegetarian, allergic to peanuts, and have a budget of Rs 500. Find me something spicy and filling.", ['peanut'], 'veg'],
+    ["I'm allergic to peanuts, and have ₹500.", ['peanut'], undefined],
+    ["I don't eat meat and I can't have peanuts.", ['peanut'], 'veg'],
+    ['Vegetarian, peanut-free, anything under 500 rupees.', ['peanut'], 'veg'],
+    ["I'm allergic to peanuts, dairy, and shellfish, and have a budget of Rs 500.", ['peanut', 'dairy', 'shellfish'], undefined],
+  ] as const;
+  for (const [text, expectedAllergens, expectedDiet] of validCases) {
+    const parsed = shoppingFromText(text, {});
+    assert.deepEqual(parsed.allergens ?? [], expectedAllergens, `allergens for: ${text}`);
+    assert.equal(Boolean(parsed.unverified_allergy), false, `unverified_allergy must be false for: ${text}`);
+    if (expectedDiet) assert.equal(parsed.diet, expectedDiet, `diet for: ${text}`);
+  }
+  const unknownOnly = shoppingFromText("I'm allergic to sesame, and have a budget of Rs 500.", {});
+  assert.equal(unknownOnly.unverified_allergy, true);
+  const mixed = shoppingFromText("I'm allergic to peanuts and sesame, and have a budget of Rs 500.", {});
+  assert.deepEqual(mixed.allergens, ['peanut']);
+  assert.equal(mixed.unverified_allergy, true);
+});
+
+test('P22 Bug C: natural checkout intent triggers preview without matching negations or questions', () => {
+  for (const text of [
+    'I am ready to order.',
+    "I'm ready to order.",
+    'I am ready to checkout.',
+    'Review my order.',
+    'Take me to checkout',
+  ]) {
+    assert.equal(wantsPreview(text), true, `Expected wantsPreview true for: ${text}`);
+  }
+  for (const text of [
+    'I am not ready to order.',
+    'Am I ready to order?',
+    'Not ready to checkout yet.',
+  ]) {
+    assert.equal(wantsPreview(text), false, `Expected wantsPreview false for: ${text}`);
+  }
+});
+
+test('P22 Bug D: named dish plus restaurant add preserves restaurant filter', () => {
+  assert.deepEqual(
+    mutationIntent('Add Mysore Masala Dosa from Chaat Hub 1 to my cart.'),
+    { kind: 'add', name: 'mysore masala dosa', restaurant: 'chaat hub 1', count: 1 }
+  );
+  assert.deepEqual(
+    mutationIntent('Add 2 Masala Dosa from Spice House 7 to my basket'),
+    { kind: 'add', name: 'masala dosa', restaurant: 'spice house 7', count: 2 }
+  );
+  assert.deepEqual(
+    mutationIntent('Add Mysore Masala Dosa to my cart.'),
+    { kind: 'add', name: 'mysore masala dosa', count: 1 }
+  );
+});

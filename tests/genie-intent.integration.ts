@@ -532,3 +532,83 @@ test('P19-R2: explicit restaurant preservation (no numeric-suffix substitution) 
   assert(ambig.some(ev => ev.type === 'clarification'));
   assert.equal((await b.rest('/api/cart')).items.length, 0);
 });
+
+test('P22: Bugs A-D end-to-end over real PostgreSQL and authenticated MCP', async () => {
+  const genie = makeHost({
+    async step(input) {
+      const text = input.messages.at(-1)?.text ?? '';
+      if (/make it two|add 1 more/i.test(text)) {
+        return { output: { type: 'action', proposal: input.action_candidate! } };
+      }
+      if (/mysore masala dosa/i.test(text)) {
+        return { output: { type: 'action', proposal: input.action_candidate! } };
+      }
+      return { output: { type: 'intent', intent: { kind: 'clarify', clarify_question: 'How can I help?' } } };
+    },
+  });
+
+  // --- Bug A: Explicit budget exceeded during compound cart mutation ---
+  const a = await account({ city: 'Bengaluru', diet: 'nonveg', allergens: [] });
+  const { id: convA } = await genie.create(a.req);
+  const dosa = await db.dish.findUniqueOrThrow({ where: { id: 'D0018' }, include: { restaurant: true } });
+  const seeded = await a.rest('/api/cart/items', 'POST', { dish_id: dosa.id, restaurant_id: dosa.restaurant_id, quantity: 1 });
+  assert.equal(seeded.total, dosa.price);
+
+  const overBudget = await genie.send(a.req, convA, msg('Make it two, but keep my total under ₹500.'));
+  const overErr = overBudget.find(ev => ev.type === 'error');
+  assert(overErr && overErr.type === 'error' && overErr.code === 'BUDGET_EXCEEDED', `Expected BUDGET_EXCEEDED, got: ${JSON.stringify(overBudget)}`);
+  assert.match(overErr.message, new RegExp(`₹${dosa.price * 2}`));
+  assert.match(overErr.message, /₹500/);
+  const cartAfterA = await a.rest('/api/cart');
+  assert.equal(cartAfterA.items.length, 1);
+  assert.equal(cartAfterA.items[0].quantity, 1, 'Original basket quantity must be retained');
+  assert.equal(cartAfterA.total, dosa.price, 'Original basket total must be retained');
+
+  // Inherited ₹500 total_limit MUST also reject a subsequent relative increase without repeating the budget
+  const followUpInc = await genie.send(a.req, convA, msg('Add 1 more'));
+  const followErr = followUpInc.find(ev => ev.type === 'error');
+  assert(followErr && followErr.type === 'error' && followErr.code === 'BUDGET_EXCEEDED');
+  assert.equal((await a.rest('/api/cart')).items[0].quantity, 1);
+
+  // --- Bug C: Natural uncontracted checkout intent produces preview without placing order ---
+  const previewTurn = await genie.send(a.req, convA, msg('I am ready to order.'));
+  assert(previewTurn.some(ev => ev.type === 'preview'), `Expected preview event for "I am ready to order.", got: ${JSON.stringify(previewTurn)}`);
+  assert.equal(await db.order.count({ where: { user_id: a.id } }), 0, 'Preview must never place an order');
+
+  // --- Bug B: Compound allergy declaration does not poison the conversation ---
+  const b = await account({ city: 'Bengaluru', diet: 'nonveg', allergens: [] });
+  const { id: convB } = await genie.create(b.req);
+  const compound = await genie.send(b.req, convB, msg("I'm vegetarian, allergic to peanuts, and have a budget of Rs 500. Find me something spicy and filling."));
+  assert(!compound.some(ev => ev.type === 'error' && ev.code === 'ALLERGEN_UNKNOWN'), 'Must not trigger ALLERGEN_UNKNOWN');
+  assert(!/cannot verify that allergy/i.test(assistantText(compound)), 'Must not falsely reject valid peanut allergy');
+  const compoundCards = findSuggestions(compound);
+  assert(compoundCards.length > 0, `Expected eligible veg, peanut-free, <= ₹500 cards, got: ${JSON.stringify(compound)}`);
+  for (const card of compoundCards) {
+    const row = await db.dish.findUniqueOrThrow({ where: { id: card.id } });
+    assert.equal(row.veg_type, 'veg');
+    assert(!row.allergens.includes('peanut'));
+    assert(row.price <= 500);
+  }
+  const convBRow = await db.genieConversation.findUniqueOrThrow({ where: { id: convB } });
+  const persisted = convBRow.constraints as Record<string, unknown>;
+  assert.equal(persisted.unverified_allergy, undefined);
+  assert.deepEqual(persisted.allergens, ['peanut']);
+  assert.equal(persisted.diet, 'veg');
+
+  // Conversation MUST remain usable on the next turn (not poisoned by ALLERGEN_UNKNOWN)
+  const nextTurn = await genie.send(b.req, convB, msg('Find me something spicy under Rs 400'));
+  assert(!nextTurn.some(ev => ev.type === 'error' && ev.code === 'ALLERGEN_UNKNOWN'));
+
+  // --- Bug D: Named dish + restaurant add resolves exact restaurant in Bengaluru ---
+  const sampleDish = await db.dish.findFirstOrThrow({
+    where: { restaurant: { city: 'Bengaluru', is_open: true }, veg_type: 'veg', allergens: { equals: [] } },
+    include: { restaurant: true },
+  });
+  const d = await account({ city: 'Bengaluru', diet: 'nonveg', allergens: [] });
+  const { id: convD } = await genie.create(d.req);
+  const addTurn = await genie.send(d.req, convD, msg(`Add ${sampleDish.name} from ${sampleDish.restaurant.name} to my cart.`));
+  const cartAfterD = await d.rest('/api/cart');
+  assert.equal(cartAfterD.items.length, 1, `Expected exact add from ${sampleDish.restaurant.name}, got: ${JSON.stringify(addTurn)}`);
+  assert.equal(cartAfterD.items[0].dish.id, sampleDish.id);
+  assert.equal(cartAfterD.restaurant_id, sampleDish.restaurant_id);
+});

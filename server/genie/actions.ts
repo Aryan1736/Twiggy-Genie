@@ -578,15 +578,33 @@ export async function resolveAction(intent: Exclude<MutationIntent, { kind: 'can
 
     const name = referenceId ?? intent.name.replace(/^(?:the|a|an) /, '');
     const directId = /^d\d{4}$/i.test(name);
+    const restaurantFilter = intent.restaurant?.trim();
     // The same city and saved safety restrictions apply. Resolve exact names or IDs before choosing a row.
     const { restaurants } = await call('search_restaurants', {
-      ...policy.filters, budget: policy.budgetOverride, dish_name: directId ? undefined : name, page: 1, limit: 20
+      ...policy.filters,
+      budget: policy.budgetOverride,
+      dish_name: directId ? undefined : name,
+      ...(restaurantFilter ? { restaurant_name: restaurantFilter } : {}),
+      page: 1,
+      limit: 20
     });
-    const candidates = restaurants.flatMap(restaurant => restaurant.dishes.filter(dish => matches(name, dish)));
+    const scopedRestaurants = restaurantFilter
+      ? restaurants.filter(restaurant => normalized(restaurant.name) === normalized(restaurantFilter))
+      : restaurants;
+    const candidates = scopedRestaurants.flatMap(restaurant =>
+      restaurant.dishes.filter(dish => matches(name, dish)).map(dish => ({ ...dish, restaurant_name: restaurant.name }))
+    );
     if (candidates.length !== 1 || intent.count < 1) {
-      const detail = candidates.length > 1 ? candidates.slice(0, 3).map(dish => dish.name).join(', ') : '';
-      return { question: detail ? `I found multiple matching dishes (${detail}). Which one should I add?`
-        : 'I could not find one eligible dish with that exact name. Which dish should I add?' };
+      const detail = candidates.length > 1
+        ? candidates.slice(0, 3).map(dish => `${dish.name} from ${dish.restaurant_name}`).join(', ')
+        : '';
+      return {
+        question: detail
+          ? `I found multiple matching dishes (${detail}). Which one should I add?`
+          : restaurantFilter
+            ? `I could not find one eligible “${name}” from “${restaurantFilter}”. Which dish should I add?`
+            : 'I could not find one eligible dish with that exact name. Which dish should I add?'
+      };
     }
     const { id: dish_id, restaurant_id } = candidates[0];
     return { cart, action: { type: 'add', args: { dish_id, restaurant_id, quantity: intent.count } } };

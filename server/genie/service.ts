@@ -364,9 +364,9 @@ export function createGenie(db: PrismaClient, config: Config, options: {
     if (priorShopping.unverified_allergy && !remediation &&
       action?.type !== 'cancel' && action?.type !== 'constraints') {
       events.push(problem('ALLERGEN_UNKNOWN', t(
-        'The catalogue cannot verify the recorded allergy. Update the shopping restrictions to continue.',
-        'Recorded allergy ko catalogue verify nahi kar sakta. Aage badhne ke liye shopping restrictions update karein.',
-        'दर्ज की गई एलर्जी को कैटलॉग सत्यापित नहीं कर सकता। आगे बढ़ने के लिए शॉपिंग प्रतिबंध अपडेट करें।'
+        'The catalogue cannot verify the recorded allergy. Update your shopping restrictions or start a new conversation to continue.',
+        'Recorded allergy ko catalogue verify nahi kar sakta. Aage badhne ke liye shopping restrictions update karein ya nayi chat shuru karein.',
+        'दर्ज की गई एलर्जी को कैटलॉग सत्यापित नहीं कर सकता। आगे बढ़ने के लिए शॉपिंग प्रतिबंध अपडेट करें या नई चैट शुरू करें।'
       )));
       return;
     }
@@ -1087,7 +1087,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       let effectiveShopping = shopping;
       let effectivePolicy = policy;
       if (proposed.constraints) {
-        const merged = mergeSemanticConstraints(shopping, proposed.constraints);
+        const merged = mergeSemanticConstraints(shopping, proposed.constraints, input.text);
         if (!isDeepStrictEqual(merged, shopping)) {
           await state.beforeChange(principal.id, row, merged);
           effectiveShopping = merged;
@@ -1212,9 +1212,9 @@ export function createGenie(db: PrismaClient, config: Config, options: {
           ...(proposed.cuisine && !restaurantName ? { cuisine: proposed.cuisine } : {}),
           ...(restaurantName ? { restaurant_name: restaurantName } : {}),
           ...(dishName ? { dish_name: dishName } : {}),
-          ...(proposed.min_spice !== undefined ? { min_spice: proposed.min_spice } : {}),
-          ...(proposed.max_price !== undefined ? { max_price: proposed.max_price } : {}),
-          ...(proposed.max_eta_minutes !== undefined ? { max_eta_minutes: proposed.max_eta_minutes } : {}),
+          ...(proposed.min_spice !== undefined && proposed.min_spice > 0 ? { min_spice: proposed.min_spice } : {}),
+          ...(proposed.max_price !== undefined && proposed.max_price > 0 ? { max_price: proposed.max_price } : {}),
+          ...(proposed.max_eta_minutes !== undefined && proposed.max_eta_minutes > 0 ? { max_eta_minutes: proposed.max_eta_minutes } : {}),
         };
         const data = await call('search_restaurants', { ...effectivePolicy.discover(extra), page: 1, limit: 20 });
         grounded = { data };
@@ -1521,7 +1521,9 @@ async function editCart(action: Exclude<ProposedAction, { type: 'cancel' }>, cal
   if (conflict) {
     const prospective = lines.reduce((sum, line) => sum + line.dish.price * line.quantity, 0);
     const detail = conflict === 'BUDGET_EXCEEDED' && policy.rules.ceiling !== undefined
-      ? `That would bring the cart to ₹${prospective} (${quantity} × ₹${dish.price}), which exceeds your ₹${policy.rules.ceiling} budget limit. I left your basket unchanged.`
+      ? (lines.length === 1
+        ? `That would bring the cart to ₹${prospective} (${quantity} × ₹${dish.price}), which exceeds your ₹${policy.rules.ceiling} budget limit. I left your basket unchanged.`
+        : `That would bring the cart to ₹${prospective}, which exceeds your ₹${policy.rules.ceiling} budget limit. I left your basket unchanged.`)
       : undefined;
     throw new ToolRejection(conflict, undefined, prospective, detail);
   }
