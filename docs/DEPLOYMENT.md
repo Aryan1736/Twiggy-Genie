@@ -2,7 +2,29 @@
 
 Twiggy Genie is designed as a **single-instance, single-origin Node.js + Express 5 service** behind a single HTTPS reverse proxy. Express serves the compiled React/Vite frontend (`web/dist`), static assets, REST API (`/api/*`), authentication, Genie chat/SSE, personal order SSE, group order SSE, the remote Streamable HTTP MCP endpoint (`/mcp`), and the readiness probe (`/health`).
 
-> Status: **Prepared locally on `chore/release-preparation`. Not yet publicly deployed.** Railway and Render are provisional hosting candidates; verify provider-specific pricing, quotas, proxy behavior, idle timeouts, and shutdown windows before launch.
+> Status: **Live in production on AWS Lightsail (`ap-southeast-2`, Sydney) + Neon PostgreSQL (`ap-southeast-2`, Sydney).**
+> - Public HTTPS URL: https://twiggy-genie.0w7datzr76g66.ap-southeast-2.cs.amazonlightsail.com/
+> - Active deployment: `version: 2`, immutable image `:twiggy-genie.app-bde18b27f35a.2` (from clean `main` @ `bde18b2`)
+> - Rollback deployment preserved: `version: 1`, `:twiggy-genie.app-d124078f42f3.1`
+> - Capacity: Lightsail `micro` (1 GB RAM, 1 node), container health check `/live`, DB readiness probe `/health`.
+> - Merges to `main` do **not** auto-redeploy Lightsail; redeployments use the manual immutable-SHA process below (README/docs-only updates require no redeployment).
+
+## Manual Lightsail redeployment workflow
+
+Use short-lived AWS CLI credentials (`--profile twiggy-genie`, region `ap-southeast-2`). Do **not** build from a dirty working tree.
+
+```powershell
+git switch main
+git pull --ff-only origin main
+git status --short  # must be empty
+
+$sha = (git rev-parse --short=12 HEAD).Trim()
+docker build --platform linux/amd64 -t "twiggy-genie:app-$sha" .
+docker run --rm --entrypoint sh "twiggy-genie:app-$sha" -c "id && node -v && test ! -e /app/.env.local && test ! -e /app/data"
+aws lightsail push-container-image --service-name twiggy-genie --label "app-$sha" --image "twiggy-genie:app-$sha" --region ap-southeast-2 --profile twiggy-genie
+# Create deployment preserving existing environment variables (write JSON as UTF-8 WITHOUT BOM in PowerShell 5.1)
+# and keeping publicEndpoint.healthCheck.path = "/live", containerPort = 3000.
+```
 
 ## 1. Runtime & build contract
 
@@ -26,7 +48,7 @@ Twiggy Genie is designed as a **single-instance, single-origin Node.js + Express
   Runs `node --env-file-if-exists=.env.local dist/server/index.js` (compiled JS only, no Vite dev/preview server required).
   In container deployments without `.env.local`, use `node dist/server/index.js`.
 - **Docker packaging**: A minimal multi-stage [`Dockerfile`](../Dockerfile) (`node:24-slim`) and [`.dockerignore`](../.dockerignore) are provided. The runtime image runs as non-root `node`, copies only `package.json`, production `node_modules`, `dist/`, and `web/dist/`, and excludes secrets, `.env.local`, `data/`, `evals/`, `tests/`, and Git metadata. It does **not** auto-migrate or auto-seed on startup.
-  - Note: Local Docker Desktop Linux daemon was not running during P16-A, so the container build has **not** been executed locally yet.
+  - Note: Production image builds run on `node:24-slim` (`linux/amd64`, verified `v24.24.0`, non-root `node` `uid=1000`).
 
 ## 2. Environment variables
 
@@ -72,6 +94,7 @@ In `NODE_ENV=production`, `server/app.ts` resolves `web/dist` relative to `impor
 
 ## 5. Health & readiness vs. release gates
 
+- **`GET /live`** (liveness probe): checks non-draining state only (no database query). Returns `200 { "status": "ok" }` or `503` while shutting down. Used as the Lightsail container health check path.
 - **`GET /health`** (readiness probe): verifies database reachability, non-draining state, presence of every Prisma model table, and at least one open restaurant with dishes. Returns generic `200 { "status": "ok" }` or `503 { "error": { "code": "SERVICE_UNAVAILABLE", "message": "Service unavailable." } }`. It never mutates the DB or leaks internal errors.
 - Separate release gates (not performed by `/health`):
   1. Migration ledger check (`npm run db:status`).

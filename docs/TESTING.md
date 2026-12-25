@@ -1,6 +1,29 @@
 # Verification and eval plan
 Use a disposable test database for integration tests. Run the starter audit, demo and tests with the original ignored data. Record commands, environment, commit and results.
 
+## P22 final Genie reliability and P23 production release
+
+Fixed Bugs A–E on `fix/final-genie-reliability` (merged via PR #20 as `bde18b2`) and deployed immutable image `:twiggy-genie.app-bde18b27f35a.2` (`sha256:3d8e31ad4caf10a1aba73247d1bbc61d9e03da2b788ccb873d78b6cfb7cbd2d2`) to AWS Lightsail (`twiggy-genie`, `ap-southeast-2`).
+
+- **Reproduced before fix (`tests/genie-language.test.ts`, Node `v24.24.0`):** `10 pass / 4 fail` — reproduced Bugs A (`total_limit` undefined on `"Make it two, but keep my total under ₹500."`), B (`unverified_allergy: true` on compound allergy + budget sentence), C (`wantsPreview("I am ready to order.") === false`), and D (`mutationIntent` kept `"from chaat hub 1"` inside literal dish name).
+- **Deterministic & integration verification (`0` live Gemini calls):**
+  - `npm run typecheck`, `npm run typecheck:web`, `npm run build:prod`, `npm run audit:data`, `git diff --check`: all PASS.
+  - `npm test`: **116 passed, 0 failed, 0 cancelled, 0 skipped** (re-run after final `max_eta_minutes: 0` patch).
+  - Combined 7-file PG/MCP integration run (`genie-intent`, `genie`, `chat`, `mcp`, `genie-hinglish`, `evals/harness`, `postgres`): **107 passed, 1 failed** (test-helper call signature typo in new P22 test), **2 skipped** (opt-in live smokes). Post-fix `tests/genie-intent.integration.ts`: **7/7 passed**.
+- **Official live evaluations (`gemini-3.5-flash-lite`, `genie-p19b-v1`, `WEATHER_ENABLED=false`, disposable PG 18.3):**
+  - **`p22-final`** (`source_sha256`: `c53dd9654426e6bf062ec42a2cc8d52c2fc7295786edc66c6fbc93c5d952d845`, base `d124078`): **31/40 strict (77.5%)**, **31/33 achievable diagnostic (93.9%)**, **0/40 attempted/exposed/committed violations**, `3.42` avg MCP calls, app latency mean/p50/p95 **`2,596 / 2,028 / 5,973 ms`**, `39` HTTP attempts (`1` failed / `1` missing usage — Case 19 transient `PROVIDER_INVALID_RESPONSE`), `105,504` in / `1,674` out tokens, `187.029 s` pacing / `290.853 s` case wall time, est. **`$0.035836`** (`$0.000896`/task; actual billed unknown). Non-catalogue misses: Case 19 (transient `PROVIDER_INVALID_RESPONSE` on HTTP 200; identical Cases 33 & 40 passed) and Case 36 (model emitted default `max_eta_minutes: 0`).
+  - **`p22-c36-check`** (`source_sha256`: `c8a7b211859bb5524401335d84b43c59a00bf3644929831867ff2aa6b9f90094`, after ignoring non-positive model defaults `<= 0`): **Case 36 PASS** (`12` MCP calls, `3` provider requests).
+- **P23 live production verification (`https://twiggy-genie.0w7datzr76g66.ap-southeast-2.cs.amazonlightsail.com/`):**
+  - `/live` `200`, `/health` `200`, `/` `no-cache`, hashed JS `immutable`.
+  - External `@modelcontextprotocol/sdk`: unauthenticated `POST /mcp` `401`; `9` tools listed; `18` open Bengaluru veg/peanut-free/≤₹500 matching restaurants; cross-user cart isolation (`0` items leaked).
+  - Fresh demo signup sets `__Host-twiggy_session` (`HttpOnly`, `Secure`).
+  - **Bug B live:** 3 safe cards, zero `ALLERGEN_UNKNOWN`.
+  - **Bug A live:** `BUDGET_EXCEEDED` rejecting ₹686 vs ₹500 limit, basket retained at qty `1` / `₹343`.
+  - **Bug C live:** `"I am ready to order."` returned `preview` (`total: 343`, `approval_step: 1`).
+  - **Bug D live:** `"Add Gulab Jamun from Biryani Express 31 to my cart."` added exact dish (`total: 187`).
+  - Simulated checkout with explicit `"yes"` (`reply_to.stage: 1`) → `PLACED`, `simulated: true`, basket cleared.
+  - Note: First Lightsail CLI deploy attempt failed with PowerShell UTF-8 BOM `ParamValidation` and echoed container JSON into local `task-202.log`; Aryan advised to rotate `DATABASE_URL` password and `GOOGLE_GENERATIVE_AI_API_KEY`.
+
 ## P19-R2 final official benchmark regressions
 
 Closed the two root causes behind the four achievable P19-R misses (`6, 19, 33, 40`) on `fix/genie-intent-reliability` (base `1cd859df1ad4959bd3930ba669d3afb213359570`, `origin/main` divergence `0/0`, Node `v24.24.0`, disposable PostgreSQL 18.3 on `127.0.0.1:55439/twiggy_p19r2_test`, `source_sha256`: `9601af98b788b6669acd0eafda3edbd9702c7a3389e4c1818065213f26a9920d`).
