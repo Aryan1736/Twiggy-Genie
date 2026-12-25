@@ -252,7 +252,7 @@ flowchart LR
   User["User / Evaluator\n(HTTPS)"] --> Edge["AWS Lightsail TLS Edge\n(ap-southeast-2, Sydney)"]
   Edge --> Container["Lightsail Micro Container\n(1 GB RAM, 1 node, non-root node:24-slim)\n:3000 (TRUST_PROXY_HOPS=1)"]
   Container -->|Loopback :3000/mcp| Container
-  Container -->|Pooled TLS (~low RTT)| Neon[("Neon PostgreSQL 18\n(ap-southeast-2, Sydney)")]
+  Container -->|"Pooled TLS, low RTT"| Neon[("Neon PostgreSQL 18\n(ap-southeast-2, Sydney)")]
   Container -->|HTTPS tool calls| Gemini["Google Gemini API\n(gemini-3.5-flash-lite)"]
 ```
 
