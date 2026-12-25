@@ -1,5 +1,6 @@
 import type { z } from 'zod';
-import { genieMessage, previewDisplay, shoppingConstraints, type GenieEvent } from '../../shared/genie.ts';
+import { genieMessage, interpretConsent, previewDisplay, shoppingConstraints, type GenieEvent } from '../../shared/genie.ts';
+export { interpretConsent };
 import { withUserWrite } from '../commerce/user-transaction.ts';
 import { isCurrentCheckoutPreview } from '../commerce/checkout.ts';
 import { digest } from '../credentials.ts';
@@ -51,47 +52,6 @@ function expiredWork(phase: GenieConversation['phase']) {
 }
 
 export const invalidated = { phase: 'INVALIDATED', confirmation: null } as const;
-
-const APPROVE_PHRASES = new Set([
-  // English
-  'yes', 'confirm', 'place this order',
-  // Roman Hinglish (exact whole-message unconditional approval only)
-  'haan', 'han', 'haan order kar do', 'haan, order kar do', 'han order kar do', 'han, order kar do',
-  'haan confirm karo', 'haan, confirm karo', 'haan confirm kar do', 'haan, confirm kar do',
-  'han confirm karo', 'han, confirm karo', 'order kar do', 'order place kar do',
-  'confirm karo', 'confirm kar do', 'haan place kar do', 'haan, place kar do',
-  'haan ye order kar do', 'haan, ye order kar do',
-  // Devanagari Hindi (exact whole-message unconditional approval only)
-  'हाँ', 'हां', 'हाँ ऑर्डर कर दो', 'हाँ, ऑर्डर कर दो', 'हां ऑर्डर कर दो', 'हां, ऑर्डर कर दो',
-  'हाँ कन्फर्म करो', 'हाँ, कन्फर्म करो', 'हाँ कन्फर्म कर दो', 'हाँ, कन्फर्म कर दो',
-  'हां कन्फर्म करो', 'हां, कन्फर्म करो', 'ऑर्डर कर दो', 'ऑर्डर प्लेस कर दो',
-  'कन्फर्म करो', 'कन्फर्म कर दो', 'हाँ पुष्टि करो', 'हाँ, पुष्टि करो', 'पुष्टि करो',
-]);
-
-const REJECT_PHRASES = new Set([
-  // English
-  'no', 'reject', 'do not place the order',
-  // Roman Hinglish
-  'nahi', 'nahin', 'nai', 'nahi order mat karo', 'nahi, order mat karo',
-  'order mat karo', 'abhi order nahi karna', 'abhi order mat karo', 'abhi nahi',
-  'confirm mat karo', 'cancel karo', 'reject karo',
-  // Devanagari Hindi
-  'नहीं', 'नही', 'नहीं ऑर्डर मत करो', 'नहीं, ऑर्डर मत करो', 'ऑर्डर मत करो',
-  'अभी ऑर्डर मत करना', 'अभी ऑर्डर नहीं करना', 'अभी नहीं', 'कन्फर्म मत करो',
-]);
-
-/**
- * Strict whole-message consent classifier. Uses exact allowlist matching on the
- * original user-authored message (after Unicode NFKC normalization and trimming
- * outer sentence punctuation). Negations, conditionals, questions, quotes, and
- * approval-plus-edit messages always return 'clarify'.
- */
-export function interpretConsent(text: string): 'approve' | 'reject' | 'clarify' {
-  const cleaned = text.normalize('NFKC').trim().toLowerCase().replace(/[.!।]$/, '').replace(/\s+/g, ' ').trim();
-  if (APPROVE_PHRASES.has(cleaned)) return 'approve';
-  if (REJECT_PHRASES.has(cleaned)) return 'reject';
-  return 'clarify';
-}
 
 export function createGenieState(db: PrismaClient, clock: () => Date) {
   function owned(tx: Prisma.TransactionClient, user_id: string, id: string) {

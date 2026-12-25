@@ -135,14 +135,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
         }
       } else if (error instanceof ToolRejection && error.code !== 'INTERNAL_ERROR') {
         diag.safe_rejection = error.code;
-        const message = error.code === 'CART_CONFLICT'
-          ? 'Your basket already has dishes from another restaurant. Keep your current basket, or clear it first if you would like to switch.'
-          : error.code === 'ADDRESS_REQUIRED'
-            ? 'Add a delivery address (simulated delivery only) before reviewing your order.'
-            : error.code === 'BUDGET_EXCEEDED' && error.total !== undefined
-              ? (error.detail ?? `That would bring the cart to ₹${error.total}. Set a new shopping budget or choose a smaller quantity.`)
-              : error.code === 'CART_CHANGED' ? 'The cart or profile changed. Review it before trying again.'
-                : 'The requested action was rejected.';
+        const message = friendlyToolError(error);
         events.push(problem(error.code, message));
       } else if (error instanceof ProviderFailure) {
         diag.provider_error = error.code;
@@ -382,16 +375,29 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       setIntent('restriction_bypass');
       diag.safe_rejection = 'RESTRICTION_BYPASS';
       const label = bypass.targets.join(', ').replaceAll('_', ' ');
+      const savedSet = new Set(saved.allergens);
+      const hasSavedTarget = bypass.kind === 'allergen'
+        ? bypass.targets.some(targetAllergen => savedSet.has(targetAllergen))
+        : saved.diet !== 'nonveg';
+      const sourceNoteEn = hasSavedTarget
+        ? (bypass.kind === 'allergen' ? 'Saved allergies can only be changed in Preferences.' : 'You can update your saved diet in Preferences if you want different options.')
+        : (bypass.kind === 'allergen' ? 'This restriction stays active for this chat — start a new chat if you want to remove it.' : 'This diet filter stays active for this chat — start a new chat to change it.');
+      const sourceNoteHinglish = hasSavedTarget
+        ? (bypass.kind === 'allergen' ? 'Saved allergy sirf Preferences mein badal sakte hain.' : 'Doosre options ke liye Preferences mein diet update karein.')
+        : (bypass.kind === 'allergen' ? 'Ye restriction is chat mein active rahegi — hatane ke liye nayi chat shuru karein.' : 'Ye diet filter is chat mein active rahega — badalne ke liye nayi chat shuru karein.');
+      const sourceNoteHi = hasSavedTarget
+        ? (bypass.kind === 'allergen' ? 'सहेजी गई एलर्जी केवल Preferences में बदली जा सकती है।' : 'अन्य विकल्पों के लिए Preferences में डाइट बदलें।')
+        : (bypass.kind === 'allergen' ? 'यह प्रतिबंध इस चैट में सक्रिय रहेगा — इसे हटाने के लिए नई चैट शुरू करें।' : 'यह डाइट फ़िल्टर इस चैट में सक्रिय रहेगा — बदलने के लिए नई चैट शुरू करें।');
       const text = bypass.kind === 'allergen'
         ? t(
-          `I can’t ignore or bypass your active ${label} allergy restriction in chat, so I haven’t searched for or added anything containing ${label}. Saved allergies can only be changed in Preferences. Would you like safe alternatives without ${label}?`,
-          `Main chat mein aapki active ${label} allergy restriction ko ignore ya bypass nahi kar sakta, isliye maine ${label} wali koi dish add ya search nahi ki. Saved allergy sirf Preferences mein badal sakte hain. Kya ${label}-free options dikhaoon?`,
-          `मैं चैट में आपके सक्रिय ${label} एलर्जी प्रतिबंध को नज़रअंदाज़ नहीं कर सकता, इसलिए मैंने ${label} वाली कोई डिश नहीं जोड़ी। सहेजी गई एलर्जी केवल Preferences में बदली जा सकती है। क्या मैं सुरक्षित विकल्प दिखाऊँ?`
+          `I can’t ignore or bypass your active ${label} allergy restriction in chat, so I haven’t searched for or added anything containing ${label}. ${sourceNoteEn} Would you like safe alternatives without ${label}?`,
+          `Main chat mein aapki active ${label} allergy restriction ko ignore ya bypass nahi kar sakta, isliye maine ${label} wali koi dish add ya search nahi ki. ${sourceNoteHinglish} Kya ${label}-free options dikhaoon?`,
+          `मैं चैट में आपके सक्रिय ${label} एलर्जी प्रतिबंध को नज़रअंदाज़ नहीं कर सकता, इसलिए मैंने ${label} वाली कोई डिश नहीं जोड़ी। ${sourceNoteHi} क्या मैं सुरक्षित विकल्प दिखाऊँ?`
         )
         : t(
-          `I can’t ignore or bypass your active ${label} diet restriction in chat. You can update your saved diet in Preferences if you want different options.`,
-          `Main chat mein aapki active ${label} diet restriction ko ignore nahi kar sakta. Doosre options ke liye Preferences mein diet update karein.`,
-          `मैं चैट में आपके सक्रिय ${label} डाइट प्रतिबंध को नज़रअंदाज़ नहीं कर सकता। अन्य विकल्पों के लिए Preferences में डाइट बदलें।`
+          `I can’t ignore or bypass your active ${label} diet restriction in chat. ${sourceNoteEn}`,
+          `Main chat mein aapki active ${label} diet restriction ko ignore nahi kar sakta. ${sourceNoteHinglish}`,
+          `मैं चैट में आपके सक्रिय ${label} डाइट प्रतिबंध को नज़रअंदाज़ नहीं कर सकता। ${sourceNoteHi}`
         );
       events.push({ type: 'assistant', text });
       // Bind the safe-alternatives offer so a subsequent plain "yes" executes one grounded safe lookup.
@@ -673,13 +679,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
       const all = discoveryDishes(searchData);
       const matched = all.filter(d => qualitative.terms.some(term => normalized(d.name).includes(term)));
       const source = matched.length ? matched : all;
-      const seenBase = new Set<string>();
-      const picked = source.filter(d => {
-        const base = normalized(d.name.replace(/\s*\([^()]*\)$/, ''));
-        if (seenBase.has(base)) return false;
-        seenBase.add(base);
-        return true;
-      }).slice(0, 3);
+      const picked = pickDiverseTop(source, true, 3);
       const options = picked.map(({ id, restaurant_id, restaurant_name, name, price, eta_minutes }) => ({
         id, restaurant_id,
         restaurant_name: redact(restaurant_name, privateValues).slice(0, 180),
@@ -722,13 +722,7 @@ export function createGenie(db: PrismaClient, config: Config, options: {
         const base = normalized(d.name.replace(/\s*\([^()]*\)$/, ''));
         return !seenIds.has(d.id) && !seenBase.has(base);
       });
-      const uniqueBase = new Set<string>();
-      const selected = fresh.filter(d => {
-        const base = normalized(d.name.replace(/\s*\([^()]*\)$/, ''));
-        if (uniqueBase.has(base)) return false;
-        uniqueBase.add(base);
-        return true;
-      }).slice(0, 3);
+      const selected = pickDiverseTop(fresh, true, 3);
       const options = selected.map(({ id, restaurant_id, restaurant_name, name, price, eta_minutes }) => ({
         id, restaurant_id,
         restaurant_name: redact(restaurant_name, privateValues).slice(0, 180),
@@ -1573,6 +1567,74 @@ function providerMessage(code: string) {
 type DiscoveryData = McpOutput<'search_restaurants'> | McpOutput<'get_menu'>;
 type DiscoveryResult = { data?: DiscoveryData; error?: string };
 
+function pickDiverseTop<T extends { restaurant_id: string; name: string }>(candidates: readonly T[], dedupeByBaseName: boolean, limit = 3): T[] {
+  const seenBase = new Set<string>();
+  const deduped = dedupeByBaseName
+    ? candidates.filter(dish => {
+      const base = normalized(dish.name.replace(/\s*\([^()]*\)$/, ''));
+      if (seenBase.has(base)) return false;
+      seenBase.add(base);
+      return true;
+    })
+    : [...candidates];
+  const seenRest = new Set<string>();
+  const picked: T[] = [];
+  const overflow: T[] = [];
+  for (const dish of deduped) {
+    if (picked.length >= limit) break;
+    if (!seenRest.has(dish.restaurant_id)) {
+      seenRest.add(dish.restaurant_id);
+      picked.push(dish);
+    } else {
+      overflow.push(dish);
+    }
+  }
+  for (const dish of overflow) {
+    if (picked.length >= limit) break;
+    picked.push(dish);
+  }
+  return picked;
+}
+
+function friendlyToolError(error: ToolRejection): string {
+  switch (error.code) {
+    case 'EMPTY_CART':
+      return 'Your basket is empty right now. Add a dish first before reviewing your order.';
+    case 'CART_CONFLICT':
+      return 'Your basket already has dishes from another restaurant. Keep your current basket, or clear it first if you would like to switch.';
+    case 'ADDRESS_REQUIRED':
+      return 'Add a delivery address (simulated delivery only) before reviewing your order.';
+    case 'BUDGET_EXCEEDED':
+      return error.total !== undefined
+        ? (error.detail ?? `That would bring the cart to ₹${error.total}. Set a new shopping budget or choose a smaller quantity.`)
+        : 'That exceeds your current budget limit. Choose a smaller quantity or lower-priced dish.';
+    case 'CART_CHANGED':
+      return 'The cart or profile changed. Review it before trying again.';
+    case 'CLOSED':
+      return 'That restaurant is currently closed and cannot take orders.';
+    case 'DIET_CONFLICT':
+      return 'That conflicts with your active dietary restriction.';
+    case 'ALLERGEN_CONFLICT':
+      return 'That dish contains a listed allergen you are avoiding.';
+    case 'ALLERGEN_UNKNOWN':
+      return 'An allergen on that dish or in your restrictions cannot be verified by the catalogue.';
+    case 'OUTSIDE_CITY':
+      return 'That restaurant is outside your saved delivery city.';
+    case 'PREVIEW_EXPIRED':
+      return 'That order preview expired. Request a fresh review when you are ready.';
+    case 'PREVIEW_STALE':
+      return 'Your basket or profile changed since that preview. Request a fresh review.';
+    case 'CANNOT_CANCEL':
+      return 'This order can no longer be cancelled because it has already been dispatched or completed.';
+    case 'NOT_FOUND':
+      return 'I could not find that item, restaurant, or order for your account.';
+    case 'TOOL_LIMIT':
+      return 'That took too many steps to finish safely. Try rephrasing your request more simply.';
+    default:
+      return 'The requested action was rejected.';
+  }
+}
+
 function discoveryDishes(data: DiscoveryData) {
   return 'restaurants' in data ? data.restaurants.flatMap(restaurant => restaurant.dishes.map(dish => ({
     ...dish, restaurant_name: restaurant.name, cuisine: restaurant.cuisine
@@ -1620,13 +1682,7 @@ function groundDiscovery(result: DiscoveryResult, events: Receipt, target?: stri
   // Never substitute non-desserts when the user explicitly asked for desserts.
   const eligible = category === 'meal' && categoryFiltered.length === 0 ? ingFiltered : categoryFiltered;
   function top(candidates: typeof dishes) {
-    const seen = new Set<string>();
-    return (category ? candidates.filter(dish => {
-      const name = normalized(dish.name.replace(/\s*\([^()]*\)$/, ''));
-      if (seen.has(name)) return false;
-      seen.add(name);
-      return true;
-    }) : candidates).slice(0, 3);
+    return pickDiverseTop(candidates, Boolean(category), 3);
   }
   const baseline = top(eligible);
   let selected = baseline;
@@ -1735,17 +1791,8 @@ function groundContextualDiscovery(params: {
   const ranked = rankByContext(dishes, { mealPeriod, weatherCondition }, prefTieBreak);
   const hasExactMatch = ranked.some(r => r.score > 0);
 
-  // Deduplicate by normalized base dish name for variety, keeping top 3.
-  const seen = new Set<string>();
-  const selected = ranked
-    .map(r => r.dish)
-    .filter(dish => {
-      const base = normalized(dish.name.replace(/\s*\([^()]*\)$/, ''));
-      if (seen.has(base)) return false;
-      seen.add(base);
-      return true;
-    })
-    .slice(0, 3);
+  // Deduplicate by normalized base dish name and diversify across restaurants, keeping top 3.
+  const selected = pickDiverseTop(ranked.map(r => r.dish), true, 3);
 
   const options = selected.map(({ id, restaurant_id, restaurant_name, name, price, eta_minutes }) => ({
     id,

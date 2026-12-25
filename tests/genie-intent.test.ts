@@ -382,3 +382,33 @@ test('P19-B: unparsed constraint signals, monotonic merge, grounding, hypothetic
   const zeroEtaMerge = mergeSemanticConstraints({}, { max_eta_minutes: 0 }, 'chicken biryani for two');
   assert.equal(zeroEtaMerge.max_eta_minutes, undefined);
 });
+
+test('Part 1 live-caught regressions: swap "it", "your recommendation", and Hindi/Hinglish consent sharing', async () => {
+  // Live bug: "swap it with Jeera Rice" previously passed name: "it" instead of resolving the single cart item
+  assert.deepEqual(mutationIntent('swap it with Jeera Rice'), {
+    kind: 'replace',
+    name: '',
+    replacement: 'jeera rice',
+  });
+  // Live bug (README #3): "Add your recommendation to my basket." previously searched literally for "your recommendation"
+  assert.deepEqual(mutationIntent('Add your recommendation to my basket.'), {
+    kind: 'add',
+    name: '',
+    count: 1,
+    suggested: true,
+    criterion: 'best',
+  });
+  assert.deepEqual(mutationIntent('add what you recommended'), {
+    kind: 'add',
+    name: '',
+    count: 1,
+    suggested: true,
+    criterion: 'best',
+  });
+  // Shared interpretConsent works identically for English, Hinglish, and Hindi
+  const { interpretConsent } = await import('../shared/genie.ts');
+  assert.equal(interpretConsent('haan order kar do'), 'approve');
+  assert.equal(interpretConsent('हाँ'), 'approve');
+  assert.equal(interpretConsent('nahi'), 'reject');
+  assert.equal(interpretConsent('yes, but remove rice'), 'clarify');
+});

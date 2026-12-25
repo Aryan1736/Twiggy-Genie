@@ -420,9 +420,15 @@ export async function resolveRelativeReplacement(
   }
   const line = lines[0];
   const existingIds = new Set(cart.items.map(l => l.dish.id));
-  const menu = await call('get_menu', { restaurant_id: cart.restaurant_id, ...policy.filters, budget: policy.budgetOverride });
+  const menu = await call('get_menu', {
+    restaurant_id: cart.restaurant_id,
+    ...policy.filters,
+    ...(policy.rules.max_eta_minutes !== undefined ? { max_eta_minutes: policy.rules.max_eta_minutes } : {}),
+    budget: policy.budgetOverride,
+  });
   const eligible = menu.dishes.filter(dish => {
     if (existingIds.has(dish.id)) return false;
+    if (policy.rules.max_eta_minutes !== undefined && dish.eta_minutes > policy.rules.max_eta_minutes) return false;
     if (criterion === 'cheaper' && !(dish.price < line.dish.price)) return false;
     if (criterion === 'less_spicy' && !(dish.spice_level < line.dish.spice_level)) return false;
     if (criterion === 'spicier' && !(dish.spice_level > line.dish.spice_level)) return false;

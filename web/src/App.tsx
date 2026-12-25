@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Info, RefreshCw, Sparkles } from 'lucide-react';
 import { chatId } from '../../shared/chat.ts';
-import { genieMessage } from '../../shared/genie.ts';
+import { genieMessage, interpretConsent } from '../../shared/genie.ts';
 import { ApiClientError, authApi, cartApi, genieApi, meApi, ordersApi } from './api/client';
 import {
   isOrderUpdateNewer,
@@ -914,8 +914,7 @@ export function App() {
         setActiveConversationId(conversationId);
       }
       const targetConvId = conversationId;
-      const approvalText = trimmed.replace(/[.!]$/, '').trim();
-      const typedConsent = !options?.action && /^(?:yes|confirm|place this order|no|reject|do not place the order)$/i.test(approvalText);
+      const typedConsent = !options?.action && interpretConsent(trimmed) !== 'clarify';
       const reference = typedConsent ? approvalReference(activePreview, checkoutPhase, cart) : undefined;
       const payload = pending?.payload ?? {
         message_id: crypto.randomUUID(), text: trimmed, ...(options?.action ? { action: options.action } : {}),

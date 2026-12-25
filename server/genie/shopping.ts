@@ -13,7 +13,13 @@ export function shoppingPolicy(saved: SavedConstraints, task: ShoppingConstraint
   const exclude_allergens = [...new Set([...saved.allergens, ...(task.allergens ?? [])])];
   const shoppingBudget = narrower(task.shopping_budget ?? saved.budget, task.total_limit);
   const maxDishPrice = task.max_dish_price;
-  const rules = { diet: effectiveDiet, allergens: exclude_allergens, max_dish_price: maxDishPrice, ceiling: shoppingBudget };
+  const rules = {
+    diet: effectiveDiet,
+    allergens: exclude_allergens,
+    max_dish_price: maxDishPrice,
+    ceiling: shoppingBudget,
+    ...(task.max_eta_minutes !== undefined ? { max_eta_minutes: task.max_eta_minutes } : {}),
+  };
   return {
     budgetOverride: task.shopping_budget,
     rules,
