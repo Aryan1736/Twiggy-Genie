@@ -109,7 +109,7 @@ Implemented in `server/auth.ts`, `server/credentials.ts`, and `server/app.ts`:
 
 ## 4. Policy-Gated Tool-Calling Agent (Genie v2)
 
-On `feat/genie-agent-v2` (pending merge/redeploy; production currently serves P22 `genie-p19b-v1`), Genie replaced the brittle regex-first router with a single **policy-gated multi-step tool-calling loop** (`prompt.ts` `genie-v2-agent`, up to `6` steps and `4` parallel calls/step):
+Genie (prompt `genie-v2-agent`, live in `version: 3` from `main` @ `4589b71`) replaced the brittle regex-first router with a single **policy-gated multi-step tool-calling loop** (up to `6` steps and `4` parallel calls/step):
 
 | Layer | Files | Responsibility |
 |---|---|---|
@@ -221,7 +221,7 @@ Implemented in `server/commerce/lifecycle.ts`, `server/commerce/orders.ts`, `ser
 
 ---
 
-## 9. Data Model (14 Prisma Models)
+## 9. Data Model (20 Prisma Models)
 
 Schema source: [`prisma/schema.prisma`](prisma/schema.prisma) (7 additive migrations, zero drift).
 

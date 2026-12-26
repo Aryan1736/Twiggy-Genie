@@ -4,8 +4,8 @@ Twiggy Genie is designed as a **single-instance, single-origin Node.js + Express
 
 > Status: **Live in production on AWS Lightsail (`ap-southeast-2`, Sydney) + Neon PostgreSQL (`ap-southeast-2`, Sydney).**
 > - Public HTTPS URL: https://twiggy-genie.0w7datzr76g66.ap-southeast-2.cs.amazonlightsail.com/
-> - Active deployment: `version: 2`, immutable image `:twiggy-genie.app-bde18b27f35a.2` (from clean `main` @ `bde18b2`)
-> - Rollback deployment preserved: `version: 1`, `:twiggy-genie.app-d124078f42f3.1`
+> - Active deployment: `version: 3`, immutable image `:twiggy-genie.app-4589b71ec0a9.3` (from clean `main` @ `4589b71`, PR #22)
+> - Rollback deployment preserved: `version: 2`, `:twiggy-genie.app-bde18b27f35a.2`
 > - Capacity: Lightsail `micro` (1 GB RAM, 1 node), container health check `/live`, DB readiness probe `/health`.
 > - Merges to `main` do **not** auto-redeploy Lightsail; redeployments use the manual immutable-SHA process below (README/docs-only updates require no redeployment).
 

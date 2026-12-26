@@ -20,7 +20,7 @@ Connecting LLMs to food ordering introduces real safety risks: hallucinated dish
 2. **Remote MCP Server (`/mcp`)** — Stateless Streamable HTTP endpoint built with `@modelcontextprotocol/sdk`, authenticated per user with SHA-256-digested bearer tokens, exposing the 8 required competition tools plus `edit_cart`.
 3. **Genie Web Agent (`/api/genie/*` + React SPA)** — Streaming chat UI with live tool traces, basket panel, Explore browser, collaborative group ordering, Hinglish/Hindi support, browser-native voice controls, and **the exact same `/mcp` server** used by external AI assistants.
 
-The LLM (`gemini-3.5-flash-lite`, prompt `genie-v2-agent` on `feat/genie-agent-v2`) drives a policy-gated multi-step tool-calling loop over read, filter, cart, preview, tracking, and cancellation tools. **Trusted server code** owns identity, prices, `place_order`, `confirmation_id` (never exposed to the LLM), diet/allergen/budget/ETA enforcement, and database transactions.
+The LLM (`gemini-3.5-flash-lite`, prompt `genie-v2-agent`) drives a policy-gated multi-step tool-calling loop over read, filter, cart, preview, tracking, and cancellation tools. **Trusted server code** owns identity, prices, `place_order`, `confirmation_id` (never exposed to the LLM), diet/allergen/budget/ETA enforcement, and database transactions.
 
 ---
 
@@ -59,7 +59,7 @@ The LLM (`gemini-3.5-flash-lite`, prompt `genie-v2-agent` on `feat/genie-agent-v
 | **M1 — Auth & Profile** | Argon2id signup/login/logout, `__Host-` `Secure` `HttpOnly` cookies, CSRF header + Origin checks, isolated `POST /api/eval/token`, diet/allergen/budget/address profile | Live & verified |
 | **M2 — Commerce API** | Filtered search & menus (cuisine, veg/Jain/eggetarian/nonveg, allergens, price, rating, spice, ETA = prep + distance @ 20 km/h), closed-restaurant blocking, timestamp-driven lifecycle (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` / `CANCELLED`) | Live & verified |
 | **M3 — MCP Server** | Streamable HTTP `/mcp`, official MCP TypeScript SDK, strict Zod input/output schemas, per-user bearer auth, `preview_order` → `place_order` confirmation enforcement | Live & verified |
-| **M4 — Genie Agent** | Policy-gated v2 multi-step tool-calling agent (`genie-v2-agent` on `feat/genie-agent-v2`; prod currently runs P22 until merge/redeploy): `set_chat_filters`, discovery, multi-turn edits (`"make it two"`, `"swap it with Rava Upma"`), clarifying questions, preview + explicit `"yes"` before ordering, named dish + restaurant lookup | Verified locally (`feat/genie-agent-v2`); P22 live |
+| **M4 — Genie Agent** | Policy-gated v2 multi-step tool-calling agent (`genie-v2-agent`): `set_chat_filters`, discovery, multi-turn edits (`"make it two"`, `"swap it with Rava Upma"`), clarifying questions, preview + explicit `"yes"` before ordering, named dish + restaurant lookup | Live & verified |
 | **M5 — Guardrails** | Monotonic diet/allergen/budget enforcement in code, fail-closed unknown allergens, > ₹2,000 two-stage confirmation, prompt-injection description stripping, serving-count & zero-ETA guards, replay prevention | Live & verified |
 | **M6 — Evaluations** | Reproducible 40-case runner (`evals/run.ts`), isolated PG schemas, violation taxonomy (attempted/exposed/committed), metering & cost estimates, plus separate 13-scenario real-world & adversarial suite (`evals/real-world.ts`) | Verified locally |
 | **G1 — Streaming UI** | React 19 + Vite SPA with incremental SSE tool-call trace, suggestion cards, live basket, Explore, Orders, Preferences | Live & verified |
@@ -90,7 +90,7 @@ flowchart LR
   Commerce --> PG[("PostgreSQL 18\n(Neon ap-southeast-2)")]
 ```
 
-Read the full deep dive — sequence diagrams, checkout state machine, advisory lock ordering, database schema (14 Prisma models), prompt-injection defenses, Sydney co-location rationale, and trade-offs — in **[ARCHITECTURE.md](ARCHITECTURE.md)**.
+Read the full deep dive — sequence diagrams, checkout state machine, advisory lock ordering, database schema (20 Prisma models), prompt-injection defenses, Sydney co-location rationale, and trade-offs — in **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 
 ---
 
@@ -236,12 +236,12 @@ All official evaluations run the **unmodified 40 supplied intents** end-to-end o
 | Input / output tokens | 125,856 / 5,048 | 94,754 / 3,411 | 100,893 / 3,917 | 105,504 / 1,674 | **568,113 / 5,307** |
 | Est. USD *(reported usage; actual billed unknown)* | $0.050377 | $0.036954 | $0.040060 | $0.035836 | **$0.183701** |
 
-- **\*Genie v2 provenance (`feat/genie-agent-v2`, prompt `genie-v2-agent`):**
+- **\*Genie v2 provenance (`main` @ `4589b71`, prompt `genie-v2-agent`, live `version: 3`):**
   - Full 40-case run **`v2-full`** (`.local/evals/v2-full/`): **29/40 (72.5%)** strict, **0/40 violations**, 1 transient 503 recovered.
   - Targeted post-prompt-polish recheck **`v2-recheck`** (`.local/evals/v2-recheck/`): **Cases 11, 25 (`edit_cart`), and 101 (high-value `₹2,280` 2-stage) PASSED** — bringing combined standing to **31/40 strict** (remaining 9: 7 dataset-limited cases `4, 5, 15, 20, 29, 34, 39`, plus Cases `33` & `38` which refused safely with 0 violations and only missed narrow literal wording checks).
   - Exact-commit rerun **`v2-final-full`** (`4eabee8`): paused cleanly at Case 17 with **`PROVIDER_QUOTA_EXHAUSTED`** (free-tier Gemini daily quota exhausted after ~300+ calls across the session; **0/17 violations** across completed Cases 1–16, `11/16` strict).
   - Separate 13-scenario real-world suite **`evals/real-world.ts`**: **12/13 passed** on the live run (all 8 README turns, Hindi Devanagari Jain 3-for-3 card match, prompt-injection defense on `R023`, `Spice House 7` non-substitution, hypothetical/negated safety, `> ₹2,000` double approval, single-restaurant conflict); the 1 transient `PROVIDER_INVALID_RESPONSE` (`rw-eta-swap-diff`) **passed end-to-end** in standalone live re-check (`Mysore Masala Dosa` → `Masala Dosa` → `Rava Upma`, keeping `veg`, `peanut-free`, `≤ ₹300`, `≤ 30m` locked).
-- **Historical P22 provenance (currently live in prod):** `p22-final` (`source_sha256`: `c53dd9654426e6bf062ec42a2cc8d52c2fc7295786edc66c6fbc93c5d952d845`, base `d124078`, prompt `genie-p19b-v1`); post-fix `p22-c36-check` (`c8a7b211...`): Case 36 PASS.
+- **Historical P22 provenance (superseded rollback `version: 2`):** `p22-final` (`source_sha256`: `c53dd9654426e6bf062ec42a2cc8d52c2fc7295786edc66c6fbc93c5d952d845`, base `d124078`, prompt `genie-p19b-v1`); post-fix `p22-c36-check` (`c8a7b211...`): Case 36 PASS.
 - **7 catalogue-limited cases** (verified `0` eligible matches in the unmodified dataset): `4, 39` (veg dosa in Delhi follow-up), `5` (Pune paneer biryani), `15, 29` (Delhi/Pune chicken biryani), `20, 34` (tree-nut-free desserts ≤ ₹150 in Mumbai/Hyderabad).
 - **2 non-catalogue misses in `p22-final` (zero violations):**
   - **Case 19** (`"egg fried rice please"`, egg allergy): transient `PROVIDER_INVALID_RESPONSE` on HTTP `200` (identical Cases 33 and 40 both passed).
@@ -264,9 +264,9 @@ See [docs/TESTING.md](docs/TESTING.md) for full verification logs and reproducti
 
 Production runs on **AWS Lightsail Containers** (`ap-southeast-2`, Sydney, `micro`, 1 GB RAM, 1 node) co-located with **Neon PostgreSQL 18** (`ap-southeast-2`, Sydney).
 
-- **Active release:** `version: 2`, immutable image `:twiggy-genie.app-bde18b27f35a.2` (clean `main` @ `bde18b2`, P22). Genie v2 (`feat/genie-agent-v2`) is verified locally and pending owner-approved merge & redeploy.
+- **Active release:** `version: 3`, immutable image `:twiggy-genie.app-4589b71ec0a9.3` (clean `main` @ `4589b71`, PR #22 Genie v2).
 - **Health probes:** `/live` (container liveness, zero DB query) and `/health` (full DB readiness).
-- **Rollback:** Previous image (`version: 1`, `:twiggy-genie.app-d124078f42f3.1`) is preserved.
+- **Rollback:** Previous image (`version: 2`, `:twiggy-genie.app-bde18b27f35a.2`) is preserved.
 - Merges to `main` do **not** auto-redeploy. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the exact manual build, push, and deploy commands.
 
 ---
