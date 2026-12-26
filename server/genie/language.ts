@@ -749,7 +749,7 @@ function allergyRestrictions(value: string) {
       .replace(/\s+(?:ke|के)$/u, '');
     const parts = list.split(allergyListSeparator).map(part => part.trim().replace(/^(?:no|any)\s+/u, '')).filter(Boolean);
     // A food preference and a purchasing modifier are not allergy declarations.
-    const ingredients = parts.filter(part => !/^(?:spicy food|spicy dishes)$/u.test(part));
+    const ingredients = parts.filter(part => !/^(?:(?:spicy|mild|sweet|savou?ry|filling|light|healthy)(?:\s+(?:food|dish(?:es)?|options?|meal))?)$/u.test(part));
     if (!declaration && !ingredients.some(part => known(part) || unverifiedIngredient.test(part))) return;
     for (const part of ingredients) {
       const label = resolveAllergen(part);
