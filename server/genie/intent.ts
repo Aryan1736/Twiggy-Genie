@@ -348,7 +348,7 @@ export function isSafeModelProse(
   if (!cleaned || cleaned.length > 2000) return false;
   if (/\b[DR]\d{3,4}\b/.test(cleaned)) return false;
   if (/\b(?:AIza|Bearer\s+[A-Za-z0-9_-]{20,}|postgres(?:ql)?:\/\/|confirmation_id)\b/i.test(cleaned)) return false;
-  if (/\b(?:guaranteed?|100%\s*(?:safe|free)|zero cross[- ]contact|completely allergen[- ]free)\b/i.test(cleaned)) return false;
+  if (/\b(?:guaranteed?|100%\s*(?:safe|free)|zero cross[- ]contact|completely (?:allergen[- ]free|free of))\b/i.test(cleaned)) return false;
   if (!context.hadCartWrite && /(?:^(?:added|removed|updated|swapped|replaced|cleared)\b|\b(?:i(?:'ve| have)?\s+(?:added|removed|updated|swapped|replaced|cleared)|has been (?:added|removed|updated|swapped|replaced|cleared))\b)/i.test(cleaned)) {
     return false;
   }

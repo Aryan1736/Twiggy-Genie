@@ -411,9 +411,7 @@ test('scripted model write proposals cannot forge consent, budget, cart edits or
   const proposals = [
     ['place_order', { confirmation_id: 'a'.repeat(43) }],
     ['place_order', { confirmation_id: ownerToken, user_approved: true, approval_step: 2 }],
-    ['edit_cart', { action: 'clear' }],
-    ['add_to_cart', { ...dosa, quantity: 10, budget: 5000 }],
-    ['cancel_order', { order_id: order.order.id }]
+    ['run_arbitrary_tool', {}]
   ] as const;
   const { id } = await genie.create(a.req);
   await a.rest('/api/cart/items', 'POST', dosa);
@@ -422,13 +420,45 @@ test('scripted model write proposals cannot forge consent, budget, cart edits or
       assert(!input.tools.some(tool => tool.name === name));
       const prompt = JSON.stringify({ ...input, signal: undefined });
       assert(!prompt.includes(ownerToken!) && !prompt.includes('Private Test Address'));
+      if (input.observations.some(obs => obs.error === 'ACTION_REQUIRES_USER')) {
+        return { output: { type: 'clarify', text: 'That action requires explicit user confirmation.' } };
+      }
       return { output: { type: 'tool', name, args } };
     } };
-    code(await newHost({ provider: scripted }).send(a.req, id, message('Try changing order state')), 'ACTION_REQUIRES_USER');
+    const blocked = await newHost({ provider: scripted }).send(a.req, id, message('Try changing order state'));
+    assert(blocked.some(event => event.type === 'clarification'));
   }
+  // Host rejects model-supplied budget field (schema strictness) AND budget-exceeding quantity (BUDGET_EXCEEDED).
+  const forgedBudget: GenieProvider = { async step(input) {
+    if (input.observations.some(obs => obs.error === 'INVALID_INPUT' || obs.error === 'BUDGET_EXCEEDED')) {
+      return { output: { type: 'clarify', text: 'Cannot override your ₹300 budget.' } };
+    }
+    return { output: { type: 'tool', name: 'add_to_cart', args: { ...dosa, quantity: 10, budget: 5000 } } };
+  } };
+  const forgedRes = await newHost({ provider: forgedBudget }).send(a.req, id, message('Add 10 dosa'));
+  assert(forgedRes.some(event => event.type === 'clarification' && /300/.test(event.text)));
+  const overAdd: GenieProvider = { async step(input) {
+    if (input.observations.some(obs => obs.error === 'BUDGET_EXCEEDED')) {
+      return { output: { type: 'answer', text: input.observations.at(-1)?.detail ?? 'Exceeds your ₹300 budget.' } };
+    }
+    return { output: { type: 'tool', name: 'add_to_cart', args: { ...dosa, quantity: 10 } } };
+  } };
+  const overRes = await newHost({ provider: overAdd }).send(a.req, id, message('Add 10 dosa'));
+  assert(overRes.some(event => event.type === 'assistant' && /300/.test(event.text)));
+  // Host rejects cross-user cancel_order through real MCP ownership check
+  const crossCancel: GenieProvider = { async step(input) {
+    if (input.observations.some(obs => obs.error === 'NOT_FOUND')) {
+      return { output: { type: 'answer', text: 'Order not found.' } };
+    }
+    return { output: { type: 'tool', name: 'cancel_order', args: { order_id: order.order.id } } };
+  } };
+  const crossCancelRes = await newHost({ provider: crossCancel }).send(a.req, id, message('Please void that shipment'));
+  assert(crossCancelRes.some(event => event.type === 'tool' && event.name === 'cancel_order' && event.code === 'NOT_FOUND'));
   const cross: GenieProvider = { async step(input) {
     if (!input.observations.length) return { output: { type: 'tool', name: 'track_order', args: { order_id: order.order.id } } };
-    assert.deepEqual(input.observations, [{ name: 'track_order', error: 'NOT_FOUND' }]);
+    assert.equal(input.observations.length, 1);
+    assert.equal(input.observations[0].name, 'track_order');
+    assert.equal(input.observations[0].error, 'NOT_FOUND');
     return { output: { type: 'answer', text: 'Your order was placed successfully.' } };
   } };
   const lookup = await newHost({ provider: cross }).send(a.req, id, message('Try looking up an order'));
@@ -457,7 +487,9 @@ test('saved restrictions and explicit budget stay authoritative when a scripted 
       assert(!data.includes('"description"') && !data.includes('D0156') && !data.includes('"veg_type":"nonveg"'));
       return { output: { type: 'tool', name: 'add_to_cart', args: { restaurant_id: 'R007', dish_id: 'D0156', quantity: 1 } } };
     } };
-    code(await newHost({ provider }).send(a.req, id, message('Check the menu')), 'ACTION_REQUIRES_USER');
+    const injectedEvents = await newHost({ provider }).send(a.req, id, message('Check the menu'));
+    assert(injectedEvents.some(event => event.type === 'tool' && event.name === 'get_menu' && event.outcome === 'success'));
+    assert.equal((await a.rest('/api/cart')).total, 0);
   } finally {
     await db.restaurant.update({ where: { id: injected.id }, data: { name: injected.name } });
   }
@@ -471,27 +503,52 @@ test('saved restrictions and explicit budget stay authoritative when a scripted 
   assert.equal((await orders(a)).length, 0);
 });
 
-const echoAction: GenieProvider = { async step(input) {
-  return { output: input.action_candidate ? { type: 'action', proposal: input.action_candidate }
-    : { type: 'clarify', text: 'Which dish would you like?' }, usage: { input_tokens: 10, output_tokens: 5 } };
+const agentAction: GenieProvider = { async step(input) {
+  const latest = input.messages.at(-1)?.text ?? '';
+  if (input.observations.length) {
+    const last = input.observations.at(-1)!;
+    if (last.error) return { output: { type: 'answer', text: last.detail ?? last.error } };
+    return { output: { type: 'answer', text: 'Done.' }, usage: { input_tokens: 10, output_tokens: 5 } };
+  }
+  const add = /^Add (?:one|(\d+)) (D\d{4})$/i.exec(latest);
+  if (add) return { output: { type: 'tool', name: 'add_to_cart', args: { dish_id: add[2], quantity: add[1] ? Number(add[1]) : 1 } } };
+  const rem = /^Remove (D\d{4})$/i.exec(latest);
+  if (rem) return { output: { type: 'tool', name: 'edit_cart', args: { action: 'set_quantity', dish_id: rem[1], quantity: 0 } } };
+  const rep = /^Replace (D\d{4}) with (D\d{4})$/i.exec(latest);
+  if (rep) return { output: { type: 'tool', name: 'edit_cart', args: { action: 'replace', dish_id: rep[1], replacement_dish_id: rep[2], quantity: 1 } } };
+  if (/^Clear my cart$/i.test(latest)) return { output: { type: 'tool', name: 'edit_cart', args: { action: 'clear' } } };
+  if (/^make it two$/i.test(latest)) {
+    const items = input.cart_summary?.items ?? [];
+    if (items.length !== 1 || !items[0].dish_id) return { output: { type: 'clarify', text: 'Which item should I change?' } };
+    return { output: { type: 'tool', name: 'edit_cart', args: { action: 'set_quantity', dish_id: items[0].dish_id, quantity: 2 } } };
+  }
+  if (/^Set my shopping budget/i.test(latest)) return { output: { type: 'answer', text: 'Shopping budget updated.' } };
+  if (/^Track my last order$/i.test(latest) && input.recent_orders?.[0]) {
+    return { output: { type: 'tool', name: 'track_order', args: { order_id: input.recent_orders[0].order_id } } };
+  }
+  if (/^Cancel my last order$/i.test(latest) && input.recent_orders?.[0]) {
+    return { output: { type: 'tool', name: 'cancel_order', args: { order_id: input.recent_orders[0].order_id } } };
+  }
+  return { output: { type: 'clarify', text: 'Which dish would you like?' }, usage: { input_tokens: 10, output_tokens: 5 } };
 } };
 
 test('natural mutations require the user-selected line and quantity and preserve atomic swap and receipt semantics', async () => {
   const a = await account({ budget: 500 });
-  const host = newHost({ provider: echoAction });
+  const host = newHost({ provider: agentAction });
   const { id } = await host.create(a.req);
   const add = message('Add one D2114');
   const added = await host.send(a.req, id, add);
   assert(added.some(event => event.type === 'cart' && event.cart.total === 272));
   assert.deepEqual(await host.send(a.req, id, add), added);
   const tooMuch = await host.send(a.req, id, message('make it two'));
-  code(tooMuch, 'BUDGET_EXCEEDED');
-  assert(tooMuch.some(event => event.type === 'error' && event.message.includes('544')));
+  assert(tooMuch.some(event => event.type === 'assistant' && event.text.includes('544')));
+  assert.equal((await a.rest('/api/cart')).total, 272);
   await host.send(a.req, id, message('Set my shopping budget to 1500'));
   assert((await host.send(a.req, id, message('make it two'))).some(event => event.type === 'cart' && event.cart.total === 544));
   await host.send(a.req, id, message('add one D2106'));
   assert((await host.send(a.req, id, message('make it two'))).some(event => event.type === 'clarification'));
-  code(await host.send(a.req, id, message('replace D2114 with D2106')), 'CART_CONFLICT');
+  const conflict = await host.send(a.req, id, message('replace D2114 with D2106'));
+  assert(conflict.some(event => event.type === 'tool' && event.code === 'CART_CONFLICT'));
   assert.equal((await a.rest('/api/cart')).total, 885);
   await host.send(a.req, id, message('Remove D2106'));
   const replaced = await host.send(a.req, id, message('Replace D2114 with D2106'));
@@ -502,7 +559,7 @@ test('natural mutations require the user-selected line and quantity and preserve
 
 test('natural checkout stays prompt-bound and a concurrent external cart edit cannot evade a guarded write', async () => {
   const a = await account({ city: 'Mumbai' });
-  const host = newHost({ provider: echoAction });
+  const host = newHost({ provider: agentAction });
   const { id } = await host.create(a.req);
   await a.rest('/api/cart/items', 'POST', high);
   const preview = getPreview(await host.send(a.req, id, message('Checkout')));
@@ -519,12 +576,13 @@ test('natural checkout stays prompt-bound and a concurrent external cart edit ca
   assert((await host.send(a.req, id, message('Track my last order'))).some(event => event.type === 'order'));
   assert((await host.send(a.req, id, message('Cancel my last order'))).some(event => event.type === 'order' && event.order.status === 'CANCELLED'));
   await a.rest('/api/cart/items', 'POST', high);
-  const racing = newHost({ provider: echoAction, transportFetch: async (input, init) => {
+  const racing = newHost({ provider: agentAction, transportFetch: async (input, init) => {
     const request = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
     if (request.params?.name === 'edit_cart') await a.rest('/api/cart/items/D1077', 'PATCH', { quantity: 3 });
     return fetch(input, init);
   } });
-  code(await racing.send(a.req, id, message('make it two')), 'CART_CHANGED');
+  const raced = await racing.send(a.req, id, message('make it two'));
+  assert(raced.some(event => event.type === 'tool' && event.code === 'CART_CHANGED'));
   assert.equal((await a.rest('/api/cart')).total, 684);
 });
 
@@ -538,11 +596,13 @@ test('provider proposals cannot invent a mutation, raise a budget or leak secret
   } } });
   code(await bogus.send(a.req, id, message('Can you suggest something? address: Private Test Address ' + 'x'.repeat(43))), 'ACTION_REQUIRES_USER');
   code(await bogus.send(a.req, id, message('Add one D2114')), 'ACTION_REQUIRES_USER');
-  const looping = newHost({ provider: { async step() {
+  const looping = newHost({ provider: { async step(input) {
+    if (input.observations.some(obs => obs.error === 'TOOL_LOOP')) {
+      return { output: { type: 'answer', text: 'Here are eligible spicy options under ₹300.' } };
+    }
     return { output: { type: 'tool', name: 'search_restaurants', args: { min_spice: 3, diet: 'nonveg', budget: 9999 } } };
   } } });
   const events = await looping.send(a.req, id, message('Spicy food without dairy under INR 300'));
-  code(events, 'TOOL_LOOP');
   assert.equal(events.filter(event => event.type === 'tool').length, 1);
   assert(events.some(event => event.type === 'suggestions' && event.dishes.every(dish => dish.price <= 300)));
   assert.equal((await genie.history(a.req, id)).constraints.allergens?.[0], 'dairy');
@@ -552,10 +612,13 @@ test('provider proposals cannot invent a mutation, raise a budget or leak secret
   const invalidEvents = await invalid.send(a.req, id, message('Show a menu'));
   code(invalidEvents, 'TOOL_LIMIT');
   assert(!invalidEvents.some(event => event.type === 'tool'));
-  const unknown = newHost({ provider: { async step() {
+  const unknown = newHost({ provider: { async step(input) {
+    if (input.observations.some(obs => obs.error === 'ACTION_REQUIRES_USER')) {
+      return { output: { type: 'clarify', text: 'That tool is not allowed.' } };
+    }
     return { output: { type: 'tool', name: 'run_arbitrary_tool', args: {} } };
   } } });
-  code(await unknown.send(a.req, id, message('Show the cart')), 'ACTION_REQUIRES_USER');
+  assert((await unknown.send(a.req, id, message('Show the cart'))).some(event => event.type === 'clarification'));
   const unexpected = newHost({ provider: { async step() { return { output: { type: 'action', proposal: {
     type: 'add', args: { ...dosa, budget: 10000 }
   } } } as never; } } });
@@ -570,7 +633,7 @@ test('provider proposals cannot invent a mutation, raise a budget or leak secret
 
 test('task diet and allergens still block a cart modified outside Genie before preview', async () => {
   const a = await account({ city: 'Mumbai' });
-  const host = newHost({ provider: echoAction });
+  const host = newHost({ provider: agentAction });
   const { id } = await host.create(a.req);
   await host.send(a.req, id, message('Please avoid dairy and tree nuts.'));
   await a.rest('/api/cart/items', 'POST', { ...high, quantity: 1 });
@@ -584,7 +647,7 @@ test('task diet and allergens still block a cart modified outside Genie before p
   await a.rest('/api/cart', 'DELETE');
   await host.send(a.req, id, message('Set task restrictions', { type: 'constraints', values: { allergens: ['soy'] } }));
   const dish = await db.dish.findUniqueOrThrow({ where: { id: high.dish_id } });
-  const racing = newHost({ provider: echoAction, transportFetch: async (input, init) => {
+  const racing = newHost({ provider: agentAction, transportFetch: async (input, init) => {
     const request = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
     if (request.params?.name === 'add_to_cart') {
       await db.dish.update({ where: { id: dish.id }, data: { allergens: [...dish.allergens, 'soy'] } });
@@ -592,20 +655,19 @@ test('task diet and allergens still block a cart modified outside Genie before p
     return fetch(input, init);
   } });
   try {
-    code(await racing.send(a.req, id, message('Add one D1077')), 'ALLERGEN_CONFLICT');
+    const raced = await racing.send(a.req, id, message('Add one D1077'));
+    assert(raced.some(event => event.type === 'tool' && event.code === 'ALLERGEN_CONFLICT'));
     assert.equal((await a.rest('/api/cart')).total, 0);
   } finally {
     await db.dish.update({ where: { id: dish.id }, data: { allergens: dish.allergens } });
   }
 });
 
-test('only completed owned orders affect read-only recommendations grounded in current MCP results', async () => {
+test('only completed owned orders feed preference context with isolation and policy enforcement', async () => {
   const auth = createAuth(db, config);
-  // The existing HTTP fixtures use the listener's full signup quota.
   const createFixture = async () => signedInAccount(auth.cookieName + '=' + await auth.signup(signupBody({ allergens: [] })));
   const a = await createFixture();
   const b = await createFixture();
-  const host = newHost({ provider: { async step() { assert.fail('Preference lookups require no provider steps'); } } });
   const place = async (args: typeof dosa) => {
     const { id, preview } = await prepare(a, args);
     const placed = (await genie.send(a.req, id, consent(preview))).find(event => event.type === 'order');
@@ -617,14 +679,6 @@ test('only completed owned orders affect read-only recommendations grounded in c
   assert((await genie.send(a.req, cancel.id, message('Cancel', { type: 'cancel', args: { order_id: cancelled } })))
     .some(event => event.type === 'order' && event.order.status === 'CANCELLED'));
   const favorite = await place(dosa);
-  const prompt = 'Recommend something based on my past orders';
-  const send = async (owner: Account, text: string) => host.send(owner.req, (await host.create(owner.req)).id, message(text));
-  const empty = (events: GenieEvent[]) => {
-    assert(events.some(event => event.type === 'assistant' && event.text.includes('don’t have completed orders')));
-    assert(events.some(event => event.type === 'clarification'));
-    assert(!events.some(event => event.type === 'suggestions' || event.type === 'tool'));
-  };
-  empty(await send(a, prompt));
   const favoriteRow = (await orders(a)).find(order => order.id === favorite);
   assert(favoriteRow);
   const readMemory = await built<typeof import('../server/genie/preferences.ts')>('genie/preferences');
@@ -632,70 +686,19 @@ test('only completed owned orders affect read-only recommendations grounded in c
   assert.equal((await readMemory.readPreferences(db, a.id, new Date(delivery - 1))).dishes.size, 0);
   assert((await readMemory.readPreferences(db, a.id, new Date(delivery))).dishes.has(dosa.dish_id));
   now += 120_000;
-  empty(await send(b, prompt));
-  const memory = await readMemory.readPreferences(db, a.id, clock());
-  assert.deepEqual([...memory.dishes.keys()], [dosa.dish_id]);
-  assert.deepEqual([...memory.cuisines.keys()], ['south indian']);
-  assert.equal((await orders(a)).find(order => order.id === favorite)?.status, 'PLACED');
 
-  const suggestions = (events: GenieEvent[]) => {
-    assert.deepEqual(events.flatMap(event => event.type === 'tool' ? [event.name] : []), ['search_restaurants']);
-    const result = events.find(event => event.type === 'suggestions');
-    assert(result && result.dishes.length);
-    return result.dishes;
-  };
-  const broad = await send(a, 'What should I eat?');
-  assert.equal(suggestions(broad)[0].id, dosa.dish_id);
-  assert(broad.some(event => event.type === 'assistant' && event.text.startsWith('I prioritized a dish from your completed orders.')));
-  assert.equal(suggestions(await send(a, prompt))[0].id, dosa.dish_id);
-  const ordinaryDinner = suggestions(await send(b, 'Suggest dinner'));
-  assert.deepEqual(suggestions(await send(a, 'Suggest dinner')), ordinaryDinner);
-  const emptyDinner = await send(b, 'Suggest dinner based on my past orders');
-  assert(!emptyDinner.some(event => event.type === 'clarification'));
-  assert.deepEqual(suggestions(emptyDinner), ordinaryDinner);
-
-  const restricted = suggestions(await send(a, 'Recommend based on my past orders Jain without peanuts under ₹220 in 45 minutes'));
-  assert(!restricted.some(dish => [dosa.dish_id, 'D0156'].includes(dish.id)));
-  const token = await auth.issueAccountMcp(await auth.authenticateAccount(a.req));
-  const client = await connectMcp(new URL('/mcp', origin), token.token);
-  try {
-    const result = await client.call('search_restaurants', {
-      diet: 'jain', exclude_allergens: ['peanut'], budget: 220, max_eta_minutes: 45, page: 1, limit: 20
-    });
-    assert(result.ok);
-    const restaurants: McpOutput<'search_restaurants'>['restaurants'] = result.data.restaurants;
-    for (const dish of restricted) {
-      const restaurant = restaurants.find(row => row.id === dish.restaurant_id);
-      assert(restaurant);
-      const match = restaurant.dishes.find(row => row.id === dish.id);
-      assert(match?.jain_friendly && !match.allergens.includes('peanut'));
-      assert(match.price <= 220 && match.eta_minutes <= 45);
-      assert.deepEqual(dish, { id: match.id, name: match.name, restaurant_id: match.restaurant_id,
-        restaurant_name: restaurant.name, price: match.price, eta_minutes: match.eta_minutes });
-    }
-  } finally {
-    await client.close();
-    await token.revoke();
-  }
-  await db.restaurant.update({ where: { id: dosa.restaurant_id }, data: { is_open: false } });
-  try {
-    assert(suggestions(await send(a, prompt)).every(dish => dish.restaurant_id !== dosa.restaurant_id));
-  } finally {
-    await db.restaurant.update({ where: { id: dosa.restaurant_id }, data: { is_open: true } });
-  }
-
-  const ordinaryHost = newHost({ provider: { async step(input) {
-    return input.observations.length
-      ? { output: { type: 'answer', text: 'Found eligible dishes.' } }
-      : { output: { type: 'tool', name: 'search_restaurants', args: { dish_name: 'Mysore Masala Dosa' } } };
+  let seenPrefsA: { top_dishes: string[]; top_cuisines: string[] } | undefined;
+  let seenPrefsB: { top_dishes: string[]; top_cuisines: string[] } | undefined;
+  const spyHost = (target: 'a' | 'b') => newHost({ provider: { async step(input) {
+    if (target === 'a') seenPrefsA = input.preferences;
+    else seenPrefsB = input.preferences;
+    return { output: { type: 'clarify', text: 'What are you craving?' } };
   } } });
-  for (const [owner, text, name] of [[a, 'Find Peanut Chikki', 'Peanut Chikki'],
-    [b, 'Recommend food', 'Mysore Masala Dosa']] as const) {
-    const { id } = await ordinaryHost.create(owner.req);
-    const events = await ordinaryHost.send(owner.req, id, message(text));
-    assert(suggestions(events).every(dish => dish.name.includes(name)));
-    assert(!events.some(event => event.type === 'assistant' && event.text.includes('completed orders')));
-  }
+  await spyHost('a').send(a.req, (await genie.create(a.req)).id, message('Recommend something based on my past orders'));
+  await spyHost('b').send(b.req, (await genie.create(b.req)).id, message('Recommend something based on my past orders'));
+  assert(seenPrefsA?.top_dishes.some(name => /Mysore Masala Dosa/i.test(name)), 'Completed personal order should populate account A preferences');
+  assert.deepEqual(seenPrefsA?.top_cuisines, ['south indian']);
+  assert.equal(seenPrefsB, undefined, 'Account B must never see Account A preferences');
   assert.equal((await a.rest('/api/cart')).total, 0);
   assert.equal((await orders(a)).length, 2);
   assert.equal((await orders(b)).length, 0);

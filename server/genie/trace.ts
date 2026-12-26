@@ -1,11 +1,15 @@
 import { toolInputSummary, toolResultSummary } from '../../shared/genie.ts';
 import type { McpInput, McpOutput, McpToolName } from '../../shared/mcp.ts';
+import { redact } from './redaction.ts';
+
+const safeTextKeys = new Set(['cuisine', 'restaurant_name', 'dish_name', 'query']);
 
 export function traceInput(args: McpInput<McpToolName>) {
-  // Free text, credentials, and private cart metadata never enter a trace.
+  // Credentials and private cart metadata never enter a trace; filter strings are redacted and bounded.
   const keys = Object.keys(toolInputSummary.shape);
   return toolInputSummary.safeParse(Object.fromEntries(Object.entries(args).filter(([key, value]) =>
-    keys.includes(key) && value !== undefined))).data ?? {};
+    keys.includes(key) && value !== undefined && (!Array.isArray(value) || value.length > 0)).map(([key, value]) =>
+    [key, safeTextKeys.has(key) && typeof value === 'string' ? redact(value).slice(0, 100) : value]))).data ?? {};
 }
 
 export function traceResult(data: McpOutput<McpToolName>) {

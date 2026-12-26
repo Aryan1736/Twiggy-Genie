@@ -1,13 +1,17 @@
-import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { loadCatalogue, seedCatalogue } from '../scripts/catalogue.ts';
 import { createApp } from '../server/app.ts';
 import { readConfig } from '../server/config.ts';
 import { createWeatherProvider } from '../server/context/weather.ts';
 import { createDb } from '../server/db.ts';
+import type { GenieProvider } from '../server/genie/provider.ts';
 import { genieContextResponse } from '../shared/context.ts';
 import { chatFrame, type ChatFrame } from '../shared/chat.ts';
-import { randomUUID } from 'node:crypto';
+import { testDatabaseTarget } from './test-database.ts';
 
 const dbUrl = process.env.TEST_DATABASE_URL;
 const run = dbUrl ? test : test.skip;
@@ -22,8 +26,17 @@ function parseSseFrames(text: string): ChatFrame[] {
   return frames;
 }
 
+import assert from 'node:assert/strict';
 run('contextual recommendations use authenticated MCP, enforce policy, and degrade gracefully', async () => {
-  const db = createDb(dbUrl!);
+  const target = testDatabaseTarget(process.env);
+  const schema = 'twiggy_ctx_' + randomUUID().replaceAll('-', '');
+  target.searchParams.set('schema', schema);
+  const db = createDb(target.href);
+  await db.$executeRawUnsafe(`CREATE SCHEMA "${schema}"`);
+  const cli = fileURLToPath(new URL('../node_modules/prisma/build/index.js', import.meta.url));
+  const migrateEnv = { ...process.env, DATABASE_URL: target.href, DATABASE_URL_UNPOOLED: target.href };
+  execFileSync(process.execPath, [cli, 'migrate', 'deploy'], { env: migrateEnv, stdio: 'ignore', timeout: 60_000 });
+  await seedCatalogue(db, await loadCatalogue());
   // Fixed IST time: 19:30 IST (14:00 UTC) -> dinner
   let now = new Date('2026-12-22T14:00:00.000Z');
   const weatherFetchCalls: string[] = [];
@@ -49,13 +62,40 @@ run('contextual recommendations use authenticated MCP, enforce policy, and degra
     },
   });
 
+  const provider: GenieProvider = {
+    async step(input) {
+      const latest = input.messages.at(-1)?.text ?? '';
+      if (!input.observations.length) {
+        if (/make it two/i.test(latest)) {
+          const item = input.cart_summary?.items[0];
+          return item?.dish_id
+            ? { output: { type: 'tool', name: 'edit_cart', args: { action: 'set_quantity', dish_id: item.dish_id, quantity: 2 } } }
+            : { output: { type: 'clarify', text: 'Which item should I update?' } };
+        }
+        return { output: { type: 'tool', name: 'search_restaurants', args: {} } };
+      }
+      if (/mausam/i.test(latest)) {
+        assert.equal(input.time_context?.weather, undefined);
+        return { output: { type: 'answer', text: 'Weather data abhi available nahi hai, par ye eligible Mumbai options hain.' } };
+      }
+      if (/weather/i.test(latest)) {
+        assert.equal(input.time_context?.weather, 'RAINY');
+        assert.equal(input.time_context?.meal_period, 'dinner');
+        return { output: { type: 'answer', text: 'It is rainy in Mumbai — here are warm eligible dinner options.' } };
+      }
+      const last = input.observations.at(-1);
+      if (last && 'error' in last && last.error) return { output: { type: 'answer', text: last.detail ?? last.error } };
+      return { output: { type: 'answer', text: 'Updated.' } };
+    }
+  };
+
   const config = readConfig({
     NODE_ENV: 'test',
-    DATABASE_URL: dbUrl,
+    DATABASE_URL: target.href,
     APP_ORIGIN: 'http://127.0.0.1:0',
     WEATHER_ENABLED: 'true',
   });
-  const app = createApp(db, config, () => undefined, () => now, { weatherProvider });
+  const app = createApp(db, config, () => undefined, () => now, { weatherProvider, provider });
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
   const port = (server.address() as AddressInfo).port;
@@ -194,7 +234,7 @@ run('contextual recommendations use authenticated MCP, enforce policy, and degra
     const addFrames = parseSseFrames(await cartAddRes.text());
     assert.ok(addFrames.some(f => f.event.type === 'cart' && f.event.cart.items.length === 1));
 
-    // Deterministic quantity mutation with zero model calls
+    // Quantity mutation through agent loop enforces policy and budget
     const qtyRes = await fetch(`${origin}/api/genie/conversations/${convId}/messages`, {
       method: 'POST',
       headers: headers(true),
@@ -204,11 +244,17 @@ run('contextual recommendations use authenticated MCP, enforce policy, and degra
     const qtyFrames = parseSseFrames(await qtyRes.text());
     const qtyCart = qtyFrames.find(f => f.event.type === 'cart')?.event;
     const qtyError = qtyFrames.find(f => f.event.type === 'error')?.event;
+    const qtyMsg = qtyFrames.find(f => f.event.type === 'assistant')?.event;
     if (picked.price * 2 <= 350) {
       assert.ok(qtyCart && qtyCart.type === 'cart' && qtyCart.cart.items[0].quantity === 2);
     } else {
-      // Budget policy must reject bringing the cart over ₹350.
-      assert.ok(qtyError && qtyError.type === 'error' && qtyError.code === 'BUDGET_EXCEEDED');
+      // Budget policy must reject bringing the cart over ₹350 (friendly assistant reply or typed error).
+      assert.ok(
+        (qtyError && qtyError.type === 'error' && qtyError.code === 'BUDGET_EXCEEDED') ||
+        (qtyMsg && qtyMsg.type === 'assistant' && /budget|exceed|350/i.test(qtyMsg.text))
+      );
+      const unchangedCart = await (await fetch(`${origin}/api/cart`, { headers: { cookie } })).json() as { items: Array<{ quantity: number }> };
+      assert.equal(unchangedCart.items[0].quantity, 1);
     }
 
     // Checkout produces authoritative preview only — zero automatic order placement
@@ -254,6 +300,7 @@ run('contextual recommendations use authenticated MCP, enforce policy, and degra
     await (app.locals.closeGroupStreams?.() ?? Promise.resolve());
     await (app.locals.drainChat?.() ?? Promise.resolve());
     await new Promise<void>(resolve => server.close(() => resolve()));
+    await db.$executeRawUnsafe(`DROP SCHEMA "${schema}" CASCADE`).catch(() => undefined);
     await db.$disconnect();
   }
 });

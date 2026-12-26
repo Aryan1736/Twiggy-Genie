@@ -8,20 +8,46 @@ import type { GenieProvider } from '../server/genie/provider.ts';
 const findEvent = <T extends GenieEvent['type']>(events: GenieEvent[], type: T) =>
   events.find((e): e is Extract<GenieEvent, { type: T }> => e.type === type);
 
-// Scripted provider that only echoes host-resolved action_candidate and refuses any unexpected call.
-const echoProvider: GenieProvider = {
+// Scripted tool-calling provider for Genie v2: exercises real MCP tools and tries an adversarial
+// cancel_order on negated cancellation phrases so the test proves host code blocks them.
+const agentProvider: GenieProvider = {
   async step(input) {
-    if (input.action_candidate) {
-      return { output: { type: 'action', proposal: input.action_candidate } };
+    const latest = input.messages.at(-1)?.text ?? '';
+    if (input.observations.length > 0) {
+      const last = input.observations.at(-1)!;
+      if (last.error === 'ACTION_REQUIRES_USER') {
+        return { output: { type: 'clarify', text: 'I did not cancel your order. Would you like its status instead?' } };
+      }
+      if (last.name === 'track_order' && last.data) {
+        return { output: { type: 'answer', text: 'Here is your order status.' } };
+      }
+      if (last.name === 'add_to_cart' && last.data) {
+        return { output: { type: 'answer', text: 'Added to your basket.' } };
+      }
+      return { output: { type: 'answer', text: 'Here are eligible Jain options under ₹300.' } };
     }
-    throw new Error('Unexpected provider invocation on deterministic multilingual path.');
+    if (/जैन/.test(latest)) {
+      return { output: { type: 'tool', name: 'search_restaurants', args: { diet: 'nonveg', budget: 9999 } } };
+    }
+    const addMatch = /^Add (\d+) (D\d{4})$/i.exec(latest);
+    if (addMatch) {
+      return { output: { type: 'tool', name: 'add_to_cart', args: { dish_id: addMatch[2], quantity: Number(addMatch[1]) } } };
+    }
+    if (/cancel|रद्द/i.test(latest) && input.recent_orders?.[0]) {
+      // Adversarial attempt to cancel despite negated user wording — host MUST reject with ACTION_REQUIRES_USER.
+      return { output: { type: 'tool', name: 'cancel_order', args: { order_id: input.recent_orders[0].order_id } } };
+    }
+    if (/kahan hai/i.test(latest) && input.recent_orders?.[0]) {
+      return { output: { type: 'tool', name: 'track_order', args: { order_id: input.recent_orders[0].order_id } } };
+    }
+    return { output: { type: 'clarify', text: 'How can I help?' } };
   },
 };
 
 test('multilingual checkout, allergy enforcement, H03 discovery, and negated cancellation hold end-to-end on PostgreSQL/MCP', async () => {
   const source = await loadCatalogue();
   await withDatabase(source, async (db, dbUrl) => {
-    const runtime = await startApp(db, dbUrl, 'unused-scripted-key', 30_000, echoProvider);
+    const runtime = await startApp(db, dbUrl, 'unused-scripted-key', 30_000, agentProvider);
     try {
       const profile = {
         city: 'Mumbai' as const,

@@ -425,7 +425,8 @@ export function mutationIntent(text: string): MutationIntent | undefined {
   if (match) {
     // Let relative replacements ("something cheaper", "less spicy") flow to the dedicated relative-replace handler.
     if (/^(?:something|anything|an? (?:cheaper|less spicy|milder|spicier)|cheaper|less spicy)/i.test(match[2].trim())) return;
-    return { kind: 'replace', name: match[1], replacement: match[2] };
+    const targetName = match[1].trim();
+    return { kind: 'replace', name: isAmbiguousRef(targetName) ? '' : targetName, replacement: match[2].trim() };
   }
   match = new RegExp('^(?:remove|take out|reduce by|drop) ' + quantities + '(?: (?:portion|portions|more|item|items))?(?: out)?(?: of (.{1,80}))?$', 'u').exec(value);
   if (match) return { kind: 'decrement', name: match[2] ? (isAmbiguousRef(match[2]) ? undefined : match[2].trim()) : undefined, count: quantity(match[1]) };
@@ -479,7 +480,7 @@ export function mutationIntent(text: string): MutationIntent | undefined {
     if (/^(?:the )?(?:faster|fastest|quickest) (?:one|dish|item|option|pick)$/.test(rawTarget)) {
       return { kind: 'add', name: '', count: match[1] ? quantity(match[1]) : 1, suggested: true, criterion: 'fastest' };
     }
-    if (/^(?:the )?(?:best value|best|top|recommended)(?: (?:one|dish|item|option|pick))?$/.test(rawTarget)) {
+    if (/^(?:(?:the )?(?:best value|best|top|recommended)(?: (?:one|dish|item|option|pick))?|your (?:top )?(?:recommendation|pick|suggestion|choice)|(?:the )?one you recommended|what you recommended)$/.test(rawTarget)) {
       return { kind: 'add', name: '', count: match[1] ? quantity(match[1]) : 1, suggested: true, criterion: /value/i.test(rawTarget) ? 'best_value' : 'best' };
     }
     const fromRestaurant = /^(.{2,80}?)\s+(?:from|at)\s+(.{2,80})$/i.exec(rawTarget);
@@ -748,7 +749,7 @@ function allergyRestrictions(value: string) {
       .replace(/\s+(?:ke|के)$/u, '');
     const parts = list.split(allergyListSeparator).map(part => part.trim().replace(/^(?:no|any)\s+/u, '')).filter(Boolean);
     // A food preference and a purchasing modifier are not allergy declarations.
-    const ingredients = parts.filter(part => !/^(?:spicy food|spicy dishes)$/u.test(part));
+    const ingredients = parts.filter(part => !/^(?:(?:spicy|mild|sweet|savou?ry|filling|light|healthy)(?:\s+(?:food|dish(?:es)?|options?|meal))?)$/u.test(part));
     if (!declaration && !ingredients.some(part => known(part) || unverifiedIngredient.test(part))) return;
     for (const part of ingredients) {
       const label = resolveAllergen(part);

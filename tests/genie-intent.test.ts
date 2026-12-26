@@ -382,3 +382,45 @@ test('P19-B: unparsed constraint signals, monotonic merge, grounding, hypothetic
   const zeroEtaMerge = mergeSemanticConstraints({}, { max_eta_minutes: 0 }, 'chicken biryani for two');
   assert.equal(zeroEtaMerge.max_eta_minutes, undefined);
 });
+
+test('Part 1 live-caught regressions: swap "it", "your recommendation", and Hindi/Hinglish consent sharing', async () => {
+  // Live bug: "swap it with Jeera Rice" previously passed name: "it" instead of resolving the single cart item
+  assert.deepEqual(mutationIntent('swap it with Jeera Rice'), {
+    kind: 'replace',
+    name: '',
+    replacement: 'jeera rice',
+  });
+  // Live bug (README #3): "Add your recommendation to my basket." previously searched literally for "your recommendation"
+  assert.deepEqual(mutationIntent('Add your recommendation to my basket.'), {
+    kind: 'add',
+    name: '',
+    count: 1,
+    suggested: true,
+    criterion: 'best',
+  });
+  assert.deepEqual(mutationIntent('add what you recommended'), {
+    kind: 'add',
+    name: '',
+    count: 1,
+    suggested: true,
+    criterion: 'best',
+  });
+  // Shared interpretConsent works identically for English, Hinglish, and Hindi
+  const { interpretConsent } = await import('../shared/genie.ts');
+  assert.equal(interpretConsent('haan order kar do'), 'approve');
+  assert.equal(interpretConsent('हाँ'), 'approve');
+  assert.equal(interpretConsent('nahi'), 'reject');
+  assert.equal(interpretConsent('yes, but remove rice'), 'clarify');
+
+  // Browser smoke regression: bare taste descriptors after comma-separated allergy must not trigger unverified_allergy
+  const compound = shoppingFromText("I'm vegetarian, allergic to peanuts, spicy under ₹300 in 30 min", {});
+  assert.equal(compound.diet, 'veg');
+  assert.deepEqual(compound.allergens, ['peanut']);
+  assert.equal(compound.unverified_allergy, undefined);
+  assert.equal(compound.discovery_budget, 300);
+  assert.equal(compound.max_eta_minutes, 30);
+  assert.equal(compound.min_spice, 3);
+  // Genuine unrecognized allergies remain strictly fail-closed
+  assert.equal(shoppingFromText("I'm allergic to peanuts, sesame", {}).unverified_allergy, true);
+  assert.equal(shoppingFromText("I'm allergic to chili", {}).unverified_allergy, true);
+});

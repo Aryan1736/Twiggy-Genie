@@ -27,7 +27,7 @@ flowchart LR
   Express --> SSE["Order & Group SSE\n(server/commerce/order-events.ts,\nserver/group/events.ts)"]
 
   Genie -->|Loopback HTTP + 90s Bearer| MCP
-  Genie -->|Structured intent / tool proposals| Gemini["Google Gemini\n(gemini-3.5-flash-lite)"]
+  Genie -->|Policy-gated tool loop\n(no place_order / confirmation_id)| Gemini["Google Gemini\n(gemini-3.5-flash-lite)"]
   MCP --> Auth
   MCP --> Tools["server/mcp/tools.ts\n9 Typed Tools"]
   REST --> Commerce["Shared Commerce Services\n(server/commerce/*)"]
@@ -68,14 +68,16 @@ sequenceDiagram
   State->>DB: Check owner, idempotency digest, phase
   API-->>UI: event: turn_started
 
-  Host->>Host: Parse deterministic restrictions & intents (language.ts / intent.ts)
-  alt Unambiguous deterministic path (no unparsed constraint cues)
-    Host->>MCP: search_restaurants / get_menu / view_cart / preview_order
-  else Ambiguous or compound natural language
-    Host->>LLM: Sanitized context + read tools + interpret_intent
-    LLM-->>Host: Untrusted structured intent or read tool call
-    Host->>Host: Monotonically merge constraints & validate action
-    Host->>MCP: Real authenticated MCP tool call(s)
+  Host->>Host: Deterministic UI actions + safety floor\n(bypass, unverified allergy, withdraw, orderRequest, consent)
+  alt Deterministic fast path
+    Host->>MCP: preview_order / track_order / cancel_order / UI add/edit
+  else Natural-language turn (agent loop, max 6 steps)
+    loop Up to 6 steps (max 4 parallel calls/step)
+      Host->>LLM: Sanitized context + reply_language + agentTools
+      LLM-->>Host: Tool call(s) or natural answer/clarification
+      Host->>Host: set_chat_filters runs FIRST (monotonic narrowing);\ncheck framing, diet/allergen/budget/ETA, hallucination guards
+      Host->>MCP: Real authenticated MCP tool call(s)
+    end
   end
   MCP->>DB: Advisory lock + policy validation + transactional read/write
   MCP-->>Host: Validated DTO result
@@ -105,23 +107,22 @@ Implemented in `server/auth.ts`, `server/credentials.ts`, and `server/app.ts`:
 
 ---
 
-## 4. Hybrid Semantic Intent & Deterministic Execution
+## 4. Policy-Gated Tool-Calling Agent (Genie v2)
 
-Rather than letting an LLM call write tools freely or relying solely on brittle regexes, Genie uses a **hybrid architecture**:
+On `feat/genie-agent-v2` (pending merge/redeploy; production currently serves P22 `genie-p19b-v1`), Genie replaced the brittle regex-first router with a single **policy-gated multi-step tool-calling loop** (`prompt.ts` `genie-v2-agent`, up to `6` steps and `4` parallel calls/step):
 
 | Layer | Files | Responsibility |
 |---|---|---|
-| **Deterministic language & constraint parser** | `server/genie/language.ts`, `server/genie/discovery.ts` | English, Roman Hinglish, and Devanagari Hindi parsing (`०–९` digit normalization, Unicode-safe boundaries preserving Devanagari matras). Extracts diets, allergen lists, spending scopes (`total_limit` vs `max_dish_price` vs `discovery_budget`), ETA, spice, cuisines, courses, named dishes, named dish+restaurant adds, basket queries, checkout intent, and order tracking/cancellation. |
-| **Intent & grounding guards** | `server/genie/intent.ts` | `semanticIntentSchema` / `semanticConstraintsSchema` (strict Zod, omits `user_id`, `dish_id`, `price`, `approved`, `confirmation_id`), `restrictionBypassRequest()`, `hasUnparsedConstraintSignal()`, `mergeSemanticConstraints()`, `hasUnsafeMutationFraming()`, `parseHypotheticalQuantity()`, `wantsCheckoutWithdraw()`, `canonicalToolKey()`, and `isGroundedDiscoveryProse()`. |
-| **Provider adapter** | `server/genie/provider.ts`, `server/genie/gemini.ts`, `server/genie/gemini-retry.ts`, `server/genie/prompt.ts` | Direct `@ai-sdk/google` adapter calling `gemini-3.5-flash-lite` (prompt `genie-p19b-v1`, 20s step deadline, 768 max output tokens, bounded retries on 5xx, opaque tool-call signature kept strictly inside single-turn closure). |
-| **Action resolver** | `server/genie/actions.ts` | Resolves exact cart targets, ordinal/criteria recommendation picks, relative same-restaurant replacements (cheaper/less spicy/spicier), exact named dish + restaurant lookups, hypothetical cost calculations, and grounded basket/comparison prose. |
-| **Host orchestrator** | `server/genie/service.ts`, `server/genie/shopping.ts`, `server/genie/state.ts` | Combines saved profile rules with conversation-scoped constraints, executes deterministic fast paths when no unparsed cues exist, delegates complex turns once to `interpret_intent`, enforces all guards before MCP execution, and commits durable receipts. |
+| **Deterministic safety floor & fast paths** | `server/genie/language.ts`, `server/genie/service.ts` | English, Roman Hinglish, and Devanagari Hindi parsing (`०–९` digits, Unicode-safe boundaries preserving Devanagari matras). Pre-extracts unambiguous diets, allergens, spending scopes, ETA, and spice monotonically before the model runs; handles UI typed actions, consent, bypass refusals, checkout withdrawal, `orderRequest()` (avoids simulator dispatch race), and `preview_order` deterministically. |
+| **Intent & prose safety guards** | `server/genie/intent.ts` | `restrictionBypassRequest()`, `mergeSemanticConstraints()`, `hasUnsafeMutationFraming()`, `wantsCheckoutWithdraw()`, `canonicalToolKey()`, and `isSafeModelProse()` (blocks internal IDs, credentials, `"completely free of"` / cross-contact claims, and fabricated cart/order/cancel claims). |
+| **Provider adapter** | `server/genie/provider.ts`, `server/genie/gemini.ts`, `server/genie/gemini-retry.ts`, `server/genie/prompt.ts` | Direct `@ai-sdk/google` adapter calling `gemini-3.5-flash-lite` (prompt `genie-v2-agent`, `1536` max output tokens, `thinkingLevel: 'minimal'`, bounded retries on 5xx, tool-call thought signatures echoed inside single-turn closure). Compacts `search_restaurants` (`6×4`) and `get_menu` (`25`), passes `reply_language`, `recent_orders`, `preferences`, and `time_context` (incl. `weather` when enabled). |
+| **Host orchestrator & policy** | `server/genie/service.ts`, `server/genie/shopping.ts`, `server/genie/state.ts` | Exposes `agentTools`: `set_chat_filters` (host-only, executed FIRST inside parallel batches), `search_restaurants`, `get_menu`, `view_cart`, `track_order`, `add_to_cart` (optional `restaurant_id` resolved authoritatively in DB), `edit_cart`, `preview_order`, and `cancel_order`. Keeps `max_eta_minutes` outside strict `CartGuard`, relaxes soft `min_spice` on explicit milder/swap turns while keeping safety rules locked, strips multi-word Hindi/English noise dish terms (`"जैन खाना"`, `"jain food"`), and falls back to honest error text if `track_order`/`cancel_order` returns `NOT_FOUND`. |
 
 ### The model trust boundary
-Gemini is strictly treated as an **untrusted interpreter**:
-- It has **zero** access to write tools (`add_to_cart`, `edit_cart`, `preview_order`, `place_order`, `cancel_order`), session cookies, bearer tokens, `confirmation_id`, user addresses, or raw restaurant descriptions.
-- `semanticIntentSchema` forbids arbitrary dish IDs, prices, user IDs, budget overrides, or approval flags.
-- Model-generated prose is only shown if `isSafeModelProse()` passes (no internal IDs like `D0001`/`R001`, no credentials, no fake cross-contact guarantees, no fabricated write claims) and, for discovery turns, `isGroundedDiscoveryProse()` verifies **every** mentioned dish, restaurant, price, ETA, and rating against the final validated suggestion cards.
+Gemini is strictly treated as an **untrusted caller**:
+- It has **zero** access to `place_order`, `confirmation_id`, session cookies, bearer tokens, user addresses, or raw restaurant descriptions (`place_order` runs exclusively in trusted host code after an explicit `reply_to`-bound user approval).
+- Every write-capable tool exposed to Gemini (`add_to_cart`, `edit_cart`, `preview_order`, `cancel_order`) is gated by `hasUnsafeMutationFraming()` / negation checks, monotonic `shoppingPolicy`, single-restaurant rules, and real loopback `/mcp` transactional guards.
+- Model-generated prose is only shown if `isSafeModelProse()` passes (no internal IDs like `D0001`/`R001`, no credentials, no fake `"completely free of"` / cross-contact guarantees, no fabricated write/order claims). Cards rendered in the UI are always built strictly from validated MCP tool results.
 
 ### Prompt injection defenses
 1. **Allowlisted projection:** Restaurant `description` (where the competition injects adversarial instructions) and `open_hours` are excluded from discovery queries, REST responses, MCP outputs, and Gemini prompts (`server/domain/policy.ts`, `server/commerce/catalogue.ts`).
@@ -267,7 +268,7 @@ flowchart LR
 | Decision / Trade-off | Rationale | What we'd improve next |
 |---|---|---|
 | **Single-instance in-memory rate limits & SSE fan-out** | Simple, zero Redis/broker cost, ideal for a single $10/mo Lightsail Micro node. | Add Redis-backed rate limits, distributed SSE pub/sub, and horizontal scaling for multi-node traffic. |
-| **Hybrid deterministic + Gemini `interpret_intent`** | Eliminates unnecessary LLM latency/cost on clear commands while handling nuanced compound constraints safely. | Expand semantic test coverage across Hinglish paraphrases and add schema-constrained Gemini structured retry on HTTP 200 `PROVIDER_INVALID_RESPONSE`. |
+| **Policy-gated multi-step tool loop (Genie v2)** | Replaces fragile regex routing with natural multi-turn understanding while keeping `place_order`, `confirmation_id`, identity, and policy checks strictly in server code. | Costs ~4× more LLM HTTP requests (`158` vs `39`) and ~5.4× more input tokens than P22 (`11.9s` vs `2.6s` mean latency) — consider caching/higher-quota keys or selective fast paths for high-volume production. |
 | **Database-polled SSE (5s max cap) with in-process listener** | Avoids holding open DB transactions or `LISTEN/NOTIFY` pooler issues on Neon. | Use dedicated direct-connection `LISTEN/NOTIFY` or a message broker for lower cross-process latency at scale. |
 | **Catalogue-limited allergen verification** | Fails closed on unlisted allergens and never invents ingredient guarantees. | Integrate verified restaurant-level ingredient matrices, cross-contact metadata, and nutrition/portion sizes. |
 | **Simulated payment & delivery** | Scope requires zero real payment or courier dispatch. | Add real payment gateway webhooks, idempotency keys, and courier dispatch integration. |
